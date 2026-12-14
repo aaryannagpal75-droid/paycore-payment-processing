@@ -10,6 +10,13 @@ class AuthorizationCommand:
 
 
 @dataclass(frozen=True)
+class CaptureCommand:
+    provider_reference: str
+    amount_minor: int
+    idempotency_key: str
+
+
+@dataclass(frozen=True)
 class ProviderResult:
     approved: bool
     provider_name: str
@@ -22,5 +29,10 @@ class PaymentProvider(Protocol):
 
     async def authorize(
         self, command: AuthorizationCommand
+    ) -> ProviderResult:
+        ...
+
+    async def capture(
+        self, command: CaptureCommand
     ) -> ProviderResult:
         ...
