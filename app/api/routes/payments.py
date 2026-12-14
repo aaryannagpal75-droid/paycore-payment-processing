@@ -4,7 +4,13 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from app.domain.payments import IdempotencyConflict, InvalidPaymentTransition, Payment
+from app.domain.ledger import LedgerTransaction
+from app.domain.payments import (
+    IdempotencyConflict,
+    InvalidPaymentTransition,
+    Payment,
+    PaymentStatus,
+)
 from app.modules.payment_processing import PaymentProcessing
 from app.modules.payment_processing.errors import (
     PaymentNotFound,
@@ -50,6 +56,53 @@ class PaymentResponse(BaseModel):
         )
 
 
+class LedgerPostingResponse(BaseModel):
+    account_code: str
+    account_name: str
+    account_type: str
+    direction: str
+    amount_minor: int
+
+
+class LedgerTransactionResponse(BaseModel):
+    ledger_transaction_id: UUID
+    reference_type: str
+    reference_id: UUID
+    currency: str
+    description: str
+    debit_total_minor: int
+    credit_total_minor: int
+    is_balanced: bool
+    created_at: datetime
+    postings: list[LedgerPostingResponse]
+
+    @classmethod
+    def from_domain(
+        cls, transaction: LedgerTransaction
+    ) -> "LedgerTransactionResponse":
+        return cls(
+            ledger_transaction_id=transaction.id,
+            reference_type=transaction.reference_type,
+            reference_id=transaction.reference_id,
+            currency=transaction.currency,
+            description=transaction.description,
+            debit_total_minor=transaction.debit_total_minor,
+            credit_total_minor=transaction.credit_total_minor,
+            is_balanced=transaction.is_balanced,
+            created_at=transaction.created_at,
+            postings=[
+                LedgerPostingResponse(
+                    account_code=posting.account_code,
+                    account_name=posting.account_name,
+                    account_type=posting.account_type,
+                    direction=posting.direction,
+                    amount_minor=posting.amount_minor,
+                )
+                for posting in transaction.postings
+            ],
+        )
+
+
 def build_payments_router(orchestrator: PaymentProcessing) -> APIRouter:
     routes = APIRouter(prefix="/payments", tags=["payments"])
 
@@ -84,6 +137,29 @@ def build_payments_router(orchestrator: PaymentProcessing) -> APIRouter:
         if payment is None:
             raise HTTPException(status_code=404, detail="Payment not found")
         return PaymentResponse.from_domain(payment)
+
+    @routes.get("/{payment_id}/ledger", response_model=LedgerTransactionResponse)
+    async def get_payment_ledger(payment_id: UUID):
+        payment = await orchestrator.get_payment(payment_id)
+        if payment is None:
+            raise HTTPException(status_code=404, detail="Payment not found")
+        if payment.status is not PaymentStatus.CAPTURED:
+            raise HTTPException(
+                status_code=409,
+                detail="Ledger postings are created only after a successful capture",
+            )
+        transaction = await orchestrator.get_ledger_transaction(payment_id)
+        if transaction is None:
+            raise HTTPException(
+                status_code=500,
+                detail="Captured payment is missing its ledger transaction",
+            )
+        if not transaction.is_balanced:
+            raise HTTPException(
+                status_code=500,
+                detail="Ledger transaction failed its balance integrity check",
+            )
+        return LedgerTransactionResponse.from_domain(transaction)
 
     @routes.post("/{payment_id}/capture", response_model=PaymentResponse)
     async def capture_payment(payment_id: UUID):

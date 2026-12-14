@@ -3,6 +3,7 @@ import json
 from typing import Protocol
 from uuid import UUID
 
+from app.domain.ledger import LedgerTransaction
 from app.domain.payments import (
     IdempotencyConflict,
     InvalidPaymentTransition,
@@ -30,6 +31,11 @@ class PaymentRepository(Protocol):
         ...
 
     async def get(self, payment_id: UUID) -> Payment | None:
+        ...
+
+    async def get_ledger_transaction(
+        self, payment_id: UUID
+    ) -> LedgerTransaction | None:
         ...
 
     async def claim_capture(
@@ -119,6 +125,11 @@ class PaymentOrchestrator:
 
     async def get_payment(self, payment_id: UUID) -> Payment | None:
         return await self._repository.get(payment_id)
+
+    async def get_ledger_transaction(
+        self, payment_id: UUID
+    ) -> LedgerTransaction | None:
+        return await self._repository.get_ledger_transaction(payment_id)
 
     async def capture_payment(self, payment_id: UUID) -> Payment:
         payment, claimed = await self._repository.claim_capture(payment_id)

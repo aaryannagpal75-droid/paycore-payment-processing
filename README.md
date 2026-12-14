@@ -1,23 +1,27 @@
 # PayCore — Simulated Payment Processing
 
-PayCore is a beginner-friendly portfolio project demonstrating a provider-independent payment-processing module. It runs in **simulation mode**: no real cards, bank accounts, or customer funds are processed.
+PayCore is a beginner-friendly portfolio project demonstrating a provider-independent payment-processing platform. It runs in **simulation mode**: no real cards, bank accounts, or customer funds are processed.
 
-## v0.2 capabilities
+## v0.3 capabilities
 
 - FastAPI payment API with interactive OpenAPI documentation
-- PostgreSQL persistence through async SQLAlchemy
-- Alembic database migrations
+- PostgreSQL persistence through async SQLAlchemy and Alembic migrations
 - Simulated provider authorization and capture
-- Durable merchant-scoped idempotency keys protected by a database unique constraint
-- Explicit payment lifecycle: pending, authorized, capturing, captured, capture_failed, failed
-- Persisted payment lifecycle events
-- Automated API and persistence tests
+- Durable merchant-scoped idempotency keys
+- Explicit payment lifecycle and persisted payment events
+- Double-entry ledger with a seeded chart of accounts
+- Balanced debit/credit postings created atomically with successful capture
+- Unique source references to prevent duplicate journal transactions
+- Ledger lookup endpoint and automated API/persistence tests
 
 ## Run with Docker Compose
 
 Requires Docker Desktop or Docker Engine with the Compose plugin.
 
 ```bash
+git clone https://github.com/aaryannagpal75-droid/paycore-payment-processing.git
+cd paycore-payment-processing
+git checkout v0.3/double-entry-ledger
 docker compose up --build
 ```
 
@@ -27,21 +31,29 @@ The API container waits for PostgreSQL, applies Alembic migrations, and starts F
 - Interactive API docs: http://localhost:8000/docs
 - Health check: http://localhost:8000/health
 
+If startup fails, inspect the API and database logs:
+
+```bash
+docker compose ps
+docker compose logs --no-color --tail=100 api
+docker compose logs --no-color --tail=100 db
+```
+
 Stop the containers:
 
 ```bash
 docker compose down
 ```
 
-The named PostgreSQL volume preserves data between container restarts. To remove the local demo database as well:
+The named PostgreSQL volume preserves data between restarts. To remove the local demo database as well:
 
 ```bash
 docker compose down -v
 ```
 
-## Create and capture a simulated payment
+## Create, capture and inspect a payment
 
-Create an authorization:
+Create a simulated authorization:
 
 ```bash
 curl -X POST http://localhost:8000/payments \
@@ -62,19 +74,26 @@ Copy the returned `payment_id`, then capture it:
 curl -X POST http://localhost:8000/payments/REPLACE_WITH_PAYMENT_ID/capture
 ```
 
-A successful simulated capture returns `status: "captured"` and `captured_amount_minor: 10000`. Amounts use minor units: 10000 means GBP 100.00.
-
-Retrieve the payment:
+Inspect the accounting journal:
 
 ```bash
-curl http://localhost:8000/payments/REPLACE_WITH_PAYMENT_ID
+curl http://localhost:8000/payments/REPLACE_WITH_PAYMENT_ID/ledger
 ```
 
-The simulated provider declines authorization amounts above 1,000,000 minor units to make a failure path easy to demonstrate. Its capture operation is deterministic and does not move money.
+For a successful simulated capture of 10000 GBP minor units (£100.00), the journal contains:
+
+| Account | Direction | Amount |
+|---|---:|---:|
+| Processor clearing (asset) | Debit | 10000 |
+| Merchant payable (liability) | Credit | 10000 |
+
+Debits and credits balance exactly. The ledger transaction and its two postings are committed in the same database transaction as the payment's captured state. A unique source reference prevents a second journal transaction for the same capture.
+
+The simulator declines authorization amounts above 1,000,000 minor units to make a failure path easy to demonstrate. It does not move money.
 
 ## Run tests locally
 
-The test suite uses isolated SQLite databases so it does not need a local PostgreSQL server.
+The automated test suite uses isolated SQLite databases, so it does not need a local PostgreSQL server.
 
 ```bash
 python -m venv .venv
@@ -87,45 +106,34 @@ pip install -r requirements.txt
 pytest -q
 ```
 
-## Run without Docker
-
-Start PostgreSQL separately, set `DATABASE_URL` to a SQLAlchemy async PostgreSQL URL, then run:
-
-```bash
-alembic upgrade head
-uvicorn app.main:app --reload
-```
-
-Example URL:
-
-```text
-postgresql+asyncpg://paycore:paycore@localhost:5432/paycore
-```
-
 ## Architecture
 
-- `app/domain`: payment entities, states and lifecycle rules
+- `app/domain`: payment and ledger domain objects
 - `app/modules/payment_processing`: public interface and orchestration
-- `app/modules/providers`: provider seam and simulated adapter
-- `app/infrastructure`: SQLAlchemy records, database engine and repository adapter
+- `app/modules/providers`: provider protocol and simulated adapter
+- `app/infrastructure`: SQLAlchemy records, repositories and account seeding
 - `app/api`: HTTP transport
-- `migrations`: Alembic schema migrations
+- `migrations`: versioned database schema
 - `tests`: automated API and persistence tests
-- `docs`: architecture and lifecycle decisions
+- `docs`: architecture, schema and accounting rules
 
-The public module stays independent of PostgreSQL and provider-specific details. The SQL repository and simulated provider are adapters behind internal seams.
+The HTTP layer calls the Payment Processing interface. The module coordinates the provider and repository. PostgreSQL is an adapter detail rather than something the API layer knows about.
 
-## Capture semantics and limitations
+## Ledger and accounting rules
 
-Capture is currently a **single, full-amount operation**. The database atomically changes an authorized payment to `capturing` before calling the provider adapter. A second request cannot start another capture. A confirmed provider response moves it to `captured`; a definitive decline moves it to `capture_failed`.
+The v0.3 chart of accounts contains:
 
-If the provider call raises an exception, the payment remains `capturing`. That is intentional: the provider may have acted, so blindly retrying could duplicate a financial operation. Automated reconciliation and recovery of uncertain capture outcomes are not yet implemented.
+- `processor_clearing` — asset account representing funds due from the simulated processor
+- `merchant_payable` — liability account representing funds owed to the merchant
+
+A successful capture posts a debit to processor clearing and an equal credit to merchant payable. Payment authorization alone creates no journal posting. A declined or uncertain capture creates no ledger transaction. All amounts are integer minor units; the transaction records its currency.
+
+The ledger is append-oriented: this version exposes no update or delete API for postings. It records a single full-amount capture; refunds, fees, settlement, partial capture, and reversing entries are future work. The database checks that journal header totals agree and that posting amounts and directions are valid; application validation verifies the actual posting lines sum to the declared balanced totals.
 
 ## Financial safety notes
 
-- Amounts are integer minor units, never floating-point values.
-- Merchant/idempotency-key uniqueness is enforced by PostgreSQL.
-- Reusing a key with a different request fingerprint is rejected.
 - Authorization, capture and settlement are distinct concepts.
-- This is an educational simulation, not a production payment processor.
-- Authentication, merchant authorization, a ledger, refunds, webhooks, durable outbox processing, and production-grade recovery remain future work.
+- Payment events record lifecycle history; ledger postings record accounting movements.
+- The simulator does not process real payment credentials or move real funds.
+- This is an educational portfolio project, not a production payment processor.
+- Authentication, merchant authorization, a settlement workflow, refunds, webhooks, durable outbox delivery, and automatic recovery for uncertain provider outcomes are not implemented.
