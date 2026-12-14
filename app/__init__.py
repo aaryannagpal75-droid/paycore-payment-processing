@@ -1,0 +1,1 @@
+"""PayCore application package."""
