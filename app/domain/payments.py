@@ -7,6 +7,9 @@ from uuid import UUID, uuid4
 class PaymentStatus(str, Enum):
     PENDING = "pending"
     AUTHORIZED = "authorized"
+    CAPTURING = "capturing"
+    CAPTURED = "captured"
+    CAPTURE_FAILED = "capture_failed"
     REQUIRES_ACTION = "requires_action"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -14,6 +17,10 @@ class PaymentStatus(str, Enum):
 
 class InvalidPaymentTransition(ValueError):
     """Raised when a payment lifecycle transition is not allowed."""
+
+
+class IdempotencyConflict(ValueError):
+    """An idempotency key was reused with different request data."""
 
 
 @dataclass(frozen=True)
@@ -28,6 +35,9 @@ class Payment:
     provider_name: str | None
     provider_reference: str | None
     created_at: datetime
+    capture_reference: str | None = None
+    captured_amount_minor: int | None = None
+    captured_at: datetime | None = None
 
     @classmethod
     def pending(
@@ -75,3 +85,33 @@ class Payment:
             status=PaymentStatus.FAILED,
             provider_name=provider_name,
         )
+
+    def with_capture_started(self) -> "Payment":
+        if self.status not in {
+            PaymentStatus.AUTHORIZED,
+            PaymentStatus.CAPTURE_FAILED,
+        }:
+            raise InvalidPaymentTransition(
+                f"Cannot capture payment from state {self.status.value}"
+            )
+        return replace(self, status=PaymentStatus.CAPTURING)
+
+    def with_capture_success(self, capture_reference: str) -> "Payment":
+        if self.status is not PaymentStatus.CAPTURING:
+            raise InvalidPaymentTransition(
+                f"Cannot complete capture from state {self.status.value}"
+            )
+        return replace(
+            self,
+            status=PaymentStatus.CAPTURED,
+            capture_reference=capture_reference,
+            captured_amount_minor=self.amount_minor,
+            captured_at=datetime.now(timezone.utc),
+        )
+
+    def with_capture_failure(self) -> "Payment":
+        if self.status is not PaymentStatus.CAPTURING:
+            raise InvalidPaymentTransition(
+                f"Cannot fail capture from state {self.status.value}"
+            )
+        return replace(self, status=PaymentStatus.CAPTURE_FAILED)

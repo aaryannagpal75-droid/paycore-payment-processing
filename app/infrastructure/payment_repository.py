@@ -1,0 +1,209 @@
+from datetime import datetime, timezone
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.domain.payments import (
+    IdempotencyConflict,
+    InvalidPaymentTransition,
+    Payment,
+    PaymentStatus,
+)
+from app.infrastructure.models import PaymentEventRecord, PaymentRecord
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def _to_domain(record: PaymentRecord) -> Payment:
+    return Payment(
+        id=record.id,
+        merchant_id=record.merchant_id,
+        amount_minor=record.amount_minor,
+        currency=record.currency,
+        payment_method=record.payment_method,
+        idempotency_key=record.idempotency_key,
+        status=PaymentStatus(record.status),
+        provider_name=record.provider_name,
+        provider_reference=record.provider_reference,
+        capture_reference=record.capture_reference,
+        captured_amount_minor=record.captured_amount_minor,
+        created_at=_aware(record.created_at),
+        captured_at=_aware(record.captured_at),
+    )
+
+
+class SqlPaymentRepository:
+    """Async SQLAlchemy adapter; database constraints arbitrate concurrent requests."""
+
+    def __init__(self, sessions: async_sessionmaker) -> None:
+        self._sessions = sessions
+
+    async def create_or_get(
+        self, payment: Payment, request_fingerprint: str
+    ) -> tuple[Payment, bool]:
+        record = PaymentRecord(
+            id=payment.id,
+            merchant_id=payment.merchant_id,
+            amount_minor=payment.amount_minor,
+            currency=payment.currency,
+            payment_method=payment.payment_method,
+            idempotency_key=payment.idempotency_key,
+            request_fingerprint=request_fingerprint,
+            status=payment.status.value,
+            provider_name=payment.provider_name,
+            provider_reference=payment.provider_reference,
+            capture_reference=None,
+            captured_amount_minor=None,
+            created_at=payment.created_at,
+            updated_at=payment.created_at,
+        )
+        try:
+            async with self._sessions() as session:
+                session.add(record)
+                session.add(
+                    PaymentEventRecord(
+                        payment_id=payment.id,
+                        event_type="payment.created",
+                        event_data={"status": payment.status.value},
+                    )
+                )
+                await session.commit()
+            return payment, True
+        except IntegrityError:
+            # The unique merchant/key constraint resolves concurrent create races.
+            async with self._sessions() as session:
+                existing = await session.scalar(
+                    select(PaymentRecord).where(
+                        PaymentRecord.merchant_id == payment.merchant_id,
+                        PaymentRecord.idempotency_key == payment.idempotency_key,
+                    )
+                )
+                if existing is None:
+                    raise
+                if existing.request_fingerprint != request_fingerprint:
+                    raise IdempotencyConflict(
+                        "Idempotency key was already used with different input"
+                    )
+                return _to_domain(existing), False
+
+    async def get(self, payment_id: UUID) -> Payment | None:
+        async with self._sessions() as session:
+            record = await session.get(PaymentRecord, payment_id)
+            return _to_domain(record) if record else None
+
+    async def save(self, payment: Payment) -> None:
+        async with self._sessions() as session:
+            async with session.begin():
+                record = await session.scalar(
+                    select(PaymentRecord)
+                    .where(PaymentRecord.id == payment.id)
+                    .with_for_update()
+                )
+                if record is None:
+                    raise LookupError(f"Payment {payment.id} does not exist")
+
+                old_status = record.status
+                record.status = payment.status.value
+                record.provider_name = payment.provider_name
+                record.provider_reference = payment.provider_reference
+                record.capture_reference = payment.capture_reference
+                record.captured_amount_minor = payment.captured_amount_minor
+                record.captured_at = payment.captured_at
+                record.updated_at = datetime.now(timezone.utc)
+
+                if old_status != payment.status.value:
+                    session.add(
+                        PaymentEventRecord(
+                            payment_id=payment.id,
+                            event_type=f"payment.{payment.status.value}",
+                            event_data={
+                                "from": old_status,
+                                "to": payment.status.value,
+                            },
+                        )
+                    )
+
+    async def claim_capture(
+        self, payment_id: UUID
+    ) -> tuple[Payment | None, bool]:
+        """Atomically claim capture so only one request calls the provider."""
+        async with self._sessions() as session:
+            async with session.begin():
+                result = await session.execute(
+                    update(PaymentRecord)
+                    .where(
+                        PaymentRecord.id == payment_id,
+                        PaymentRecord.status.in_(
+                            [
+                                PaymentStatus.AUTHORIZED.value,
+                                PaymentStatus.CAPTURE_FAILED.value,
+                            ]
+                        ),
+                    )
+                    .values(
+                        status=PaymentStatus.CAPTURING.value,
+                        updated_at=datetime.now(timezone.utc),
+                    )
+                )
+                record = await session.get(PaymentRecord, payment_id)
+                if record is None:
+                    return None, False
+
+                claimed = result.rowcount == 1
+                if claimed:
+                    session.add(
+                        PaymentEventRecord(
+                            payment_id=payment_id,
+                            event_type="payment.capturing",
+                            event_data={"status": PaymentStatus.CAPTURING.value},
+                        )
+                    )
+                return _to_domain(record), claimed
+
+    async def finish_capture(self, payment: Payment) -> Payment:
+        if payment.status not in {
+            PaymentStatus.CAPTURED,
+            PaymentStatus.CAPTURE_FAILED,
+        }:
+            raise InvalidPaymentTransition(
+                "Capture completion must be captured or capture_failed"
+            )
+
+        async with self._sessions() as session:
+            async with session.begin():
+                result = await session.execute(
+                    update(PaymentRecord)
+                    .where(
+                        PaymentRecord.id == payment.id,
+                        PaymentRecord.status == PaymentStatus.CAPTURING.value,
+                    )
+                    .values(
+                        status=payment.status.value,
+                        capture_reference=payment.capture_reference,
+                        captured_amount_minor=payment.captured_amount_minor,
+                        captured_at=payment.captured_at,
+                        updated_at=datetime.now(timezone.utc),
+                    )
+                )
+                if result.rowcount != 1:
+                    raise InvalidPaymentTransition(
+                        "Payment is no longer awaiting capture completion"
+                    )
+                session.add(
+                    PaymentEventRecord(
+                        payment_id=payment.id,
+                        event_type=f"payment.{payment.status.value}",
+                        event_data={"status": payment.status.value},
+                    )
+                )
+                record = await session.get(PaymentRecord, payment.id)
+                if record is None:
+                    raise LookupError(f"Payment {payment.id} does not exist")
+                return _to_domain(record)

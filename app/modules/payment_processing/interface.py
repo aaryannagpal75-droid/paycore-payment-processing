@@ -5,7 +5,7 @@ from app.domain.payments import Payment
 
 
 class PaymentProcessing(Protocol):
-    """Small public interface used by API callers."""
+    """Small public interface used by application callers."""
 
     async def create_payment(
         self,
@@ -19,4 +19,7 @@ class PaymentProcessing(Protocol):
         ...
 
     async def get_payment(self, payment_id: UUID) -> Payment | None:
+        ...
+
+    async def capture_payment(self, payment_id: UUID) -> Payment:
         ...

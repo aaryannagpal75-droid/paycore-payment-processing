@@ -4,13 +4,12 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from app.domain.payments import Payment
-from app.modules.payment_processing.orchestrator import (
-    IdempotencyConflict,
-    PaymentOrchestrator,
+from app.domain.payments import IdempotencyConflict, InvalidPaymentTransition, Payment
+from app.modules.payment_processing import PaymentProcessing
+from app.modules.payment_processing.errors import (
+    PaymentNotFound,
+    ProviderOutcomeUnknown,
 )
-
-router = APIRouter(prefix="/payments", tags=["payments"])
 
 
 class CreatePaymentRequest(BaseModel):
@@ -29,7 +28,10 @@ class PaymentResponse(BaseModel):
     status: str
     provider: str | None
     provider_reference: str | None
+    capture_reference: str | None
+    captured_amount_minor: int | None
     created_at: datetime
+    captured_at: datetime | None
 
     @classmethod
     def from_domain(cls, payment: Payment) -> "PaymentResponse":
@@ -41,13 +43,14 @@ class PaymentResponse(BaseModel):
             status=payment.status.value,
             provider=payment.provider_name,
             provider_reference=payment.provider_reference,
+            capture_reference=payment.capture_reference,
+            captured_amount_minor=payment.captured_amount_minor,
             created_at=payment.created_at,
+            captured_at=payment.captured_at,
         )
 
 
-def build_payments_router(
-    orchestrator: PaymentOrchestrator,
-) -> APIRouter:
+def build_payments_router(orchestrator: PaymentProcessing) -> APIRouter:
     routes = APIRouter(prefix="/payments", tags=["payments"])
 
     @routes.post("", response_model=PaymentResponse, status_code=201)
@@ -68,6 +71,8 @@ def build_payments_router(
             )
         except IdempotencyConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProviderOutcomeUnknown as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -78,6 +83,19 @@ def build_payments_router(
         payment = await orchestrator.get_payment(payment_id)
         if payment is None:
             raise HTTPException(status_code=404, detail="Payment not found")
+        return PaymentResponse.from_domain(payment)
+
+    @routes.post("/{payment_id}/capture", response_model=PaymentResponse)
+    async def capture_payment(payment_id: UUID):
+        try:
+            payment = await orchestrator.capture_payment(payment_id)
+        except PaymentNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except InvalidPaymentTransition as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProviderOutcomeUnknown as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
         return PaymentResponse.from_domain(payment)
 
     return routes
