@@ -103,6 +103,14 @@ def test_ledger_is_not_created_before_successful_capture(client):
     assert response.status_code == 409
 
 
+def test_declined_payment_does_not_have_ledger_postings(client):
+    payment = create_authorized_payment(
+        client, key="order-declined-ledger-1", amount=1_000_001
+    )
+    response = client.get(f"/payments/{payment['payment_id']}/ledger")
+    assert response.status_code == 409
+
+
 def test_payment_cannot_be_captured_twice_or_post_twice(client):
     payment = create_authorized_payment(client, key="order-double-capture-1")
     first = client.post(f"/payments/{payment['payment_id']}/capture")

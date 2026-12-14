@@ -5,7 +5,12 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from app.domain.ledger import LedgerTransaction
-from app.domain.payments import IdempotencyConflict, InvalidPaymentTransition, Payment
+from app.domain.payments import (
+    IdempotencyConflict,
+    InvalidPaymentTransition,
+    Payment,
+    PaymentStatus,
+)
 from app.modules.payment_processing import PaymentProcessing
 from app.modules.payment_processing.errors import (
     PaymentNotFound,
@@ -138,11 +143,16 @@ def build_payments_router(orchestrator: PaymentProcessing) -> APIRouter:
         payment = await orchestrator.get_payment(payment_id)
         if payment is None:
             raise HTTPException(status_code=404, detail="Payment not found")
-        transaction = await orchestrator.get_ledger_transaction(payment_id)
-        if transaction is None:
+        if payment.status is not PaymentStatus.CAPTURED:
             raise HTTPException(
                 status_code=409,
                 detail="Ledger postings are created only after a successful capture",
+            )
+        transaction = await orchestrator.get_ledger_transaction(payment_id)
+        if transaction is None:
+            raise HTTPException(
+                status_code=500,
+                detail="Captured payment is missing its ledger transaction",
             )
         if not transaction.is_balanced:
             raise HTTPException(
