@@ -1,39 +1,53 @@
-from dataclasses import dataclass
+import hashlib
+import json
+from typing import Protocol
 from uuid import UUID
 
-from app.domain.payments import Payment
+from app.domain.payments import (
+    IdempotencyConflict,
+    InvalidPaymentTransition,
+    Payment,
+)
 from app.modules.providers.interface import (
     AuthorizationCommand,
+    CaptureCommand,
     PaymentProvider,
 )
 
 
-class IdempotencyConflict(ValueError):
-    """An idempotency key was reused with different request data."""
+class PaymentNotFound(LookupError):
+    """The requested payment does not exist."""
 
 
-@dataclass
-class InMemoryPaymentRepository:
-    """Temporary repository for the first runnable vertical slice."""
+class ProviderOutcomeUnknown(RuntimeError):
+    """The provider may have acted, but its outcome could not be confirmed."""
 
-    payments: dict[UUID, Payment]
-    idempotency: dict[tuple[str, str], tuple[tuple, UUID]]
 
-    def __init__(self) -> None:
-        self.payments = {}
-        self.idempotency = {}
+class PaymentRepository(Protocol):
+    async def create_or_get(
+        self, payment: Payment, request_fingerprint: str
+    ) -> tuple[Payment, bool]:
+        ...
 
     async def save(self, payment: Payment) -> None:
-        self.payments[payment.id] = payment
+        ...
 
     async def get(self, payment_id: UUID) -> Payment | None:
-        return self.payments.get(payment_id)
+        ...
+
+    async def claim_capture(
+        self, payment_id: UUID
+    ) -> tuple[Payment | None, bool]:
+        ...
+
+    async def finish_capture(self, payment: Payment) -> Payment:
+        ...
 
 
 class PaymentOrchestrator:
     def __init__(
         self,
-        repository: InMemoryPaymentRepository,
+        repository: PaymentRepository,
         provider: PaymentProvider,
     ) -> None:
         self._repository = repository
@@ -57,40 +71,44 @@ class PaymentOrchestrator:
         if not idempotency_key.strip():
             raise ValueError("idempotency_key is required")
 
-        fingerprint = (amount_minor, currency.upper(), payment_method)
-        key = (merchant_id, idempotency_key)
-        prior = self._repository.idempotency.get(key)
-
-        if prior:
-            prior_fingerprint, prior_payment_id = prior
-            if prior_fingerprint != fingerprint:
-                raise IdempotencyConflict(
-                    "Idempotency key was already used with different input"
-                )
-            existing = await self._repository.get(prior_payment_id)
-            if existing is None:
-                raise RuntimeError("Idempotency record has no payment")
-            return existing
+        normalized_currency = currency.upper()
+        request_data = {
+            "amount_minor": amount_minor,
+            "currency": normalized_currency,
+            "payment_method": payment_method,
+        }
+        request_fingerprint = hashlib.sha256(
+            json.dumps(request_data, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
 
         payment = Payment.pending(
             merchant_id=merchant_id,
             amount_minor=amount_minor,
-            currency=currency.upper(),
+            currency=normalized_currency,
             payment_method=payment_method,
             idempotency_key=idempotency_key,
         )
-
-        # Persist intent and claim key before provider execution.
-        await self._repository.save(payment)
-        self._repository.idempotency[key] = (fingerprint, payment.id)
-
-        result = await self._provider.authorize(
-            AuthorizationCommand(
-                amount_minor=amount_minor,
-                currency=currency.upper(),
-                reference=str(payment.id),
-            )
+        payment, created = await self._repository.create_or_get(
+            payment, request_fingerprint
         )
+
+        # An existing request is returned as-is. Never repeat an uncertain provider call.
+        if not created:
+            return payment
+
+        try:
+            result = await self._provider.authorize(
+                AuthorizationCommand(
+                    amount_minor=amount_minor,
+                    currency=normalized_currency,
+                    reference=str(payment.id),
+                )
+            )
+        except Exception as exc:
+            # The durable PENDING record is deliberately retained for later reconciliation.
+            raise ProviderOutcomeUnknown(
+                "Authorization outcome is unknown; payment remains pending."
+            ) from exc
 
         if result.approved:
             payment = payment.with_authorization(
@@ -104,3 +122,37 @@ class PaymentOrchestrator:
 
     async def get_payment(self, payment_id: UUID) -> Payment | None:
         return await self._repository.get(payment_id)
+
+    async def capture_payment(self, payment_id: UUID) -> Payment:
+        payment, claimed = await self._repository.claim_capture(payment_id)
+        if payment is None:
+            raise PaymentNotFound(f"Payment {payment_id} was not found")
+        if not claimed:
+            raise InvalidPaymentTransition(
+                f"Cannot capture payment from state {payment.status.value}"
+            )
+        if not payment.provider_reference:
+            raise InvalidPaymentTransition(
+                "An authorized payment must have a provider reference"
+            )
+
+        try:
+            result = await self._provider.capture(
+                CaptureCommand(
+                    provider_reference=payment.provider_reference,
+                    amount_minor=payment.amount_minor,
+                    idempotency_key=f"{payment.id}:capture",
+                )
+            )
+        except Exception as exc:
+            # Keep CAPTURING: an unknown result must not be retried blindly.
+            raise ProviderOutcomeUnknown(
+                "Capture outcome is unknown; payment remains capturing for reconciliation."
+            ) from exc
+
+        if result.approved:
+            completed = payment.with_capture_success(result.provider_reference)
+        else:
+            completed = payment.with_capture_failure()
+
+        return await self._repository.finish_capture(completed)
