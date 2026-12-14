@@ -2,6 +2,7 @@ from uuid import uuid4
 
 from app.modules.providers.interface import (
     AuthorizationCommand,
+    CaptureCommand,
     ProviderResult,
 )
 
@@ -28,4 +29,21 @@ class SimulatedPaymentProvider:
             provider_name=self.name,
             provider_reference=f"sim_{uuid4().hex}",
             message="Simulated authorization approved",
+        )
+
+    async def capture(self, command: CaptureCommand) -> ProviderResult:
+        if not command.provider_reference:
+            return ProviderResult(
+                approved=False,
+                provider_name=self.name,
+                provider_reference="",
+                message="Missing simulated authorization reference",
+            )
+
+        # Stable reference makes repeated provider requests idempotent in this demo.
+        return ProviderResult(
+            approved=True,
+            provider_name=self.name,
+            provider_reference=f"sim_capture_{command.idempotency_key}",
+            message="Simulated capture approved",
         )
