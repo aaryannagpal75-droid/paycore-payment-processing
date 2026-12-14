@@ -5,9 +5,9 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from app.domain.payments import IdempotencyConflict, InvalidPaymentTransition, Payment
-from app.modules.payment_processing.orchestrator import (
+from app.modules.payment_processing import PaymentProcessing
+from app.modules.payment_processing.errors import (
     PaymentNotFound,
-    PaymentOrchestrator,
     ProviderOutcomeUnknown,
 )
 
@@ -50,7 +50,7 @@ class PaymentResponse(BaseModel):
         )
 
 
-def build_payments_router(orchestrator: PaymentOrchestrator) -> APIRouter:
+def build_payments_router(orchestrator: PaymentProcessing) -> APIRouter:
     routes = APIRouter(prefix="/payments", tags=["payments"])
 
     @routes.post("", response_model=PaymentResponse, status_code=201)
