@@ -1,6 +1,7 @@
 from typing import Protocol
 from uuid import UUID
 
+from app.domain.ledger import LedgerTransaction
 from app.domain.payments import Payment
 
 
@@ -22,4 +23,9 @@ class PaymentProcessing(Protocol):
         ...
 
     async def capture_payment(self, payment_id: UUID) -> Payment:
+        ...
+
+    async def get_ledger_transaction(
+        self, payment_id: UUID
+    ) -> LedgerTransaction | None:
         ...

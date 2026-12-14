@@ -5,14 +5,22 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.orm import selectinload
 
+from app.domain.ledger import LedgerPosting, LedgerTransaction
 from app.domain.payments import (
     IdempotencyConflict,
     InvalidPaymentTransition,
     Payment,
     PaymentStatus,
 )
-from app.infrastructure.models import PaymentEventRecord, PaymentRecord
+from app.infrastructure.models import (
+    LedgerAccountRecord,
+    LedgerPostingRecord,
+    LedgerTransactionRecord,
+    PaymentEventRecord,
+    PaymentRecord,
+)
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -36,6 +44,31 @@ def _to_domain(record: PaymentRecord) -> Payment:
         captured_amount_minor=record.captured_amount_minor,
         created_at=_aware(record.created_at),
         captured_at=_aware(record.captured_at),
+    )
+
+
+def _to_ledger_domain(record: LedgerTransactionRecord) -> LedgerTransaction:
+    postings = tuple(
+        LedgerPosting(
+            id=posting.id,
+            account_code=posting.account.account_code,
+            account_name=posting.account.account_name,
+            account_type=posting.account.account_type,
+            direction=posting.direction,
+            amount_minor=posting.amount_minor,
+        )
+        for posting in record.postings
+    )
+    return LedgerTransaction(
+        id=record.id,
+        reference_type=record.reference_type,
+        reference_id=record.reference_id,
+        currency=record.currency,
+        description=record.description,
+        debit_total_minor=record.debit_total_minor,
+        credit_total_minor=record.credit_total_minor,
+        created_at=_aware(record.created_at),
+        postings=postings,
     )
 
 
@@ -97,6 +130,24 @@ class SqlPaymentRepository:
         async with self._sessions() as session:
             record = await session.get(PaymentRecord, payment_id)
             return _to_domain(record) if record else None
+
+    async def get_ledger_transaction(
+        self, payment_id: UUID
+    ) -> LedgerTransaction | None:
+        async with self._sessions() as session:
+            record = await session.scalar(
+                select(LedgerTransactionRecord)
+                .where(
+                    LedgerTransactionRecord.reference_type == "payment_capture",
+                    LedgerTransactionRecord.reference_id == payment_id,
+                )
+                .options(
+                    selectinload(LedgerTransactionRecord.postings).selectinload(
+                        LedgerPostingRecord.account
+                    )
+                )
+            )
+            return _to_ledger_domain(record) if record else None
 
     async def save(self, payment: Payment) -> None:
         async with self._sessions() as session:
@@ -203,6 +254,55 @@ class SqlPaymentRepository:
                         event_data={"status": payment.status.value},
                     )
                 )
+
+                if payment.status is PaymentStatus.CAPTURED:
+                    amount_minor = payment.captured_amount_minor
+                    if amount_minor is None or amount_minor <= 0:
+                        raise ValueError("A captured payment must have a positive amount")
+
+                    processor_account = await session.scalar(
+                        select(LedgerAccountRecord).where(
+                            LedgerAccountRecord.account_code == "processor_clearing"
+                        )
+                    )
+                    merchant_account = await session.scalar(
+                        select(LedgerAccountRecord).where(
+                            LedgerAccountRecord.account_code == "merchant_payable"
+                        )
+                    )
+                    if processor_account is None or merchant_account is None:
+                        raise RuntimeError(
+                            "Default ledger accounts are missing; apply database migrations"
+                        )
+
+                    # The capture state and both journal lines commit or roll back together.
+                    ledger_transaction = LedgerTransactionRecord(
+                        reference_type="payment_capture",
+                        reference_id=payment.id,
+                        currency=payment.currency,
+                        description=f"Captured payment {payment.id}",
+                        debit_total_minor=amount_minor,
+                        credit_total_minor=amount_minor,
+                    )
+                    session.add(ledger_transaction)
+                    await session.flush()
+                    session.add_all(
+                        [
+                            LedgerPostingRecord(
+                                transaction_id=ledger_transaction.id,
+                                account_id=processor_account.id,
+                                direction="debit",
+                                amount_minor=amount_minor,
+                            ),
+                            LedgerPostingRecord(
+                                transaction_id=ledger_transaction.id,
+                                account_id=merchant_account.id,
+                                direction="credit",
+                                amount_minor=amount_minor,
+                            ),
+                        ]
+                    )
+
                 record = await session.get(PaymentRecord, payment.id)
                 if record is None:
                     raise LookupError(f"Payment {payment.id} does not exist")
