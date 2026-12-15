@@ -47,6 +47,30 @@ class PaymentRepository(Protocol):
         ...
 
 
+
+    async def list_payments(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> tuple[list[Payment], int]:
+        return await self._repository.list_payments(limit=limit, offset=offset)
+
+    async def list_events(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> tuple[list[dict], int]:
+        return await self._repository.list_payment_events(limit=limit, offset=offset)
+
+    async def list_ledger_transactions(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> tuple[list[LedgerTransaction], int]:
+        return await self._repository.list_ledger_transactions(
+            limit=limit, offset=offset
+        )
+
+    async def get_ledger_summary(self) -> list[dict]:
+        return await self._repository.get_ledger_summary()
+
+    async def check_database(self) -> bool:
+        return await self._repository.check_database()
+
 class PaymentOrchestrator:
     def __init__(
         self,
