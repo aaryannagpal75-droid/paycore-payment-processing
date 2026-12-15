@@ -2,7 +2,7 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.ledger import LedgerTransaction
 from app.domain.payments import (
@@ -12,6 +12,7 @@ from app.domain.payments import (
     PaymentStatus,
 )
 from app.modules.payment_processing import PaymentProcessing
+from app.security.api_keys import MerchantPrincipal, require_merchant
 from app.modules.payment_processing.errors import (
     PaymentNotFound,
     ProviderOutcomeUnknown,
@@ -19,7 +20,8 @@ from app.modules.payment_processing.errors import (
 
 
 class CreatePaymentRequest(BaseModel):
-    merchant_id: str = Field(min_length=1, max_length=100)
+    model_config = ConfigDict(extra="forbid")
+
     amount_minor: int = Field(gt=0)
     currency: str = Field(min_length=3, max_length=3)
     payment_method: str = Field(pattern="^simulated_card$")
@@ -119,11 +121,12 @@ def build_payments_router(orchestrator: PaymentProcessing) -> APIRouter:
         idempotency_header: str | None = Header(
             default=None, alias="Idempotency-Key"
         ),
+        merchant: MerchantPrincipal = Depends(require_merchant),
     ):
         key = idempotency_header or request.idempotency_key
         try:
             payment = await orchestrator.create_payment(
-                merchant_id=request.merchant_id,
+                merchant_id=merchant.merchant_id,
                 amount_minor=request.amount_minor,
                 currency=request.currency,
                 payment_method=request.payment_method,
@@ -143,8 +146,11 @@ def build_payments_router(orchestrator: PaymentProcessing) -> APIRouter:
     async def list_payments(
         limit: int = Query(default=50, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
+        merchant: MerchantPrincipal = Depends(require_merchant),
     ):
-        payments, total = await orchestrator.list_payments(limit=limit, offset=offset)
+        payments, total = await orchestrator.list_payments(
+            merchant_id=merchant.merchant_id, limit=limit, offset=offset
+        )
         return PaymentPageResponse(
             items=[PaymentResponse.from_domain(payment) for payment in payments],
             total=total,
@@ -153,15 +159,25 @@ def build_payments_router(orchestrator: PaymentProcessing) -> APIRouter:
         )
 
     @routes.get("/{payment_id}", response_model=PaymentResponse)
-    async def get_payment(payment_id: UUID):
-        payment = await orchestrator.get_payment(payment_id)
+    async def get_payment(
+        payment_id: UUID,
+        merchant: MerchantPrincipal = Depends(require_merchant),
+    ):
+        payment = await orchestrator.get_payment(
+            payment_id, merchant_id=merchant.merchant_id
+        )
         if payment is None:
             raise HTTPException(status_code=404, detail="Payment not found")
         return PaymentResponse.from_domain(payment)
 
     @routes.get("/{payment_id}/ledger", response_model=LedgerTransactionResponse)
-    async def get_payment_ledger(payment_id: UUID):
-        payment = await orchestrator.get_payment(payment_id)
+    async def get_payment_ledger(
+        payment_id: UUID,
+        merchant: MerchantPrincipal = Depends(require_merchant),
+    ):
+        payment = await orchestrator.get_payment(
+            payment_id, merchant_id=merchant.merchant_id
+        )
         if payment is None:
             raise HTTPException(status_code=404, detail="Payment not found")
         if payment.status is not PaymentStatus.CAPTURED:
@@ -169,7 +185,9 @@ def build_payments_router(orchestrator: PaymentProcessing) -> APIRouter:
                 status_code=409,
                 detail="Ledger postings are created only after a successful capture",
             )
-        transaction = await orchestrator.get_ledger_transaction(payment_id)
+        transaction = await orchestrator.get_ledger_transaction(
+            payment_id, merchant_id=merchant.merchant_id
+        )
         if transaction is None:
             raise HTTPException(
                 status_code=500,
@@ -183,9 +201,14 @@ def build_payments_router(orchestrator: PaymentProcessing) -> APIRouter:
         return LedgerTransactionResponse.from_domain(transaction)
 
     @routes.post("/{payment_id}/capture", response_model=PaymentResponse)
-    async def capture_payment(payment_id: UUID):
+    async def capture_payment(
+        payment_id: UUID,
+        merchant: MerchantPrincipal = Depends(require_merchant),
+    ):
         try:
-            payment = await orchestrator.capture_payment(payment_id)
+            payment = await orchestrator.capture_payment(
+                payment_id, merchant_id=merchant.merchant_id
+            )
         except PaymentNotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except InvalidPaymentTransition as exc:
