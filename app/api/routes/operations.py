@@ -2,11 +2,12 @@ from collections import defaultdict
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from app.api.routes.payments import LedgerTransactionResponse
 from app.modules.payment_processing import PaymentProcessing
+from app.security.api_keys import MerchantPrincipal, require_merchant
 
 
 class EventResponse(BaseModel):
@@ -38,8 +39,11 @@ def build_operations_router(orchestrator: PaymentProcessing) -> APIRouter:
     async def list_events(
         limit: int = Query(default=100, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
+        merchant: MerchantPrincipal = Depends(require_merchant),
     ):
-        events, total = await orchestrator.list_events(limit=limit, offset=offset)
+        events, total = await orchestrator.list_events(
+            merchant_id=merchant.merchant_id, limit=limit, offset=offset
+        )
         return EventPageResponse(
             items=[EventResponse(**event) for event in events],
             total=total,
@@ -51,9 +55,10 @@ def build_operations_router(orchestrator: PaymentProcessing) -> APIRouter:
     async def list_ledger_transactions(
         limit: int = Query(default=100, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
+        merchant: MerchantPrincipal = Depends(require_merchant),
     ):
         transactions, total = await orchestrator.list_ledger_transactions(
-            limit=limit, offset=offset
+            merchant_id=merchant.merchant_id, limit=limit, offset=offset
         )
         return LedgerTransactionPageResponse(
             items=[
@@ -66,8 +71,12 @@ def build_operations_router(orchestrator: PaymentProcessing) -> APIRouter:
         )
 
     @routes.get("/ledger/summary")
-    async def ledger_summary():
-        accounts = await orchestrator.get_ledger_summary()
+    async def ledger_summary(
+        merchant: MerchantPrincipal = Depends(require_merchant),
+    ):
+        accounts = await orchestrator.get_ledger_summary(
+            merchant_id=merchant.merchant_id
+        )
         currencies: dict[str, dict[str, int]] = defaultdict(
             lambda: {"debit_total_minor": 0, "credit_total_minor": 0}
         )

@@ -29,37 +29,39 @@ class PaymentRepository(Protocol):
     async def save(self, payment: Payment) -> None:
         ...
 
-    async def get(self, payment_id: UUID) -> Payment | None:
+    async def get(
+        self, payment_id: UUID, *, merchant_id: str
+    ) -> Payment | None:
         ...
 
     async def get_ledger_transaction(
-        self, payment_id: UUID
+        self, payment_id: UUID, *, merchant_id: str
     ) -> LedgerTransaction | None:
         ...
 
     async def list_payments(
-        self, *, limit: int = 50, offset: int = 0
+        self, *, merchant_id: str, limit: int = 50, offset: int = 0
     ) -> tuple[list[Payment], int]:
         ...
 
     async def list_payment_events(
-        self, *, limit: int = 100, offset: int = 0
+        self, *, merchant_id: str, limit: int = 100, offset: int = 0
     ) -> tuple[list[dict[str, Any]], int]:
         ...
 
     async def list_ledger_transactions(
-        self, *, limit: int = 100, offset: int = 0
+        self, *, merchant_id: str, limit: int = 100, offset: int = 0
     ) -> tuple[list[LedgerTransaction], int]:
         ...
 
-    async def get_ledger_summary(self) -> list[dict[str, Any]]:
+    async def get_ledger_summary(self, *, merchant_id: str) -> list[dict[str, Any]]:
         ...
 
     async def check_database(self) -> bool:
         ...
 
     async def claim_capture(
-        self, payment_id: UUID
+        self, payment_id: UUID, *, merchant_id: str
     ) -> tuple[Payment | None, bool]:
         ...
 
@@ -143,39 +145,49 @@ class PaymentOrchestrator:
         await self._repository.save(payment)
         return payment
 
-    async def get_payment(self, payment_id: UUID) -> Payment | None:
-        return await self._repository.get(payment_id)
+    async def get_payment(
+        self, payment_id: UUID, *, merchant_id: str
+    ) -> Payment | None:
+        return await self._repository.get(payment_id, merchant_id=merchant_id)
 
     async def get_ledger_transaction(
-        self, payment_id: UUID
+        self, payment_id: UUID, *, merchant_id: str
     ) -> LedgerTransaction | None:
-        return await self._repository.get_ledger_transaction(payment_id)
-
-    async def list_payments(
-        self, *, limit: int = 50, offset: int = 0
-    ) -> tuple[list[Payment], int]:
-        return await self._repository.list_payments(limit=limit, offset=offset)
-
-    async def list_events(
-        self, *, limit: int = 100, offset: int = 0
-    ) -> tuple[list[dict[str, Any]], int]:
-        return await self._repository.list_payment_events(limit=limit, offset=offset)
-
-    async def list_ledger_transactions(
-        self, *, limit: int = 100, offset: int = 0
-    ) -> tuple[list[LedgerTransaction], int]:
-        return await self._repository.list_ledger_transactions(
-            limit=limit, offset=offset
+        return await self._repository.get_ledger_transaction(
+            payment_id, merchant_id=merchant_id
         )
 
-    async def get_ledger_summary(self) -> list[dict[str, Any]]:
-        return await self._repository.get_ledger_summary()
+    async def list_payments(
+        self, *, merchant_id: str, limit: int = 50, offset: int = 0
+    ) -> tuple[list[Payment], int]:
+        return await self._repository.list_payments(
+            merchant_id=merchant_id, limit=limit, offset=offset
+        )
+
+    async def list_events(
+        self, *, merchant_id: str, limit: int = 100, offset: int = 0
+    ) -> tuple[list[dict[str, Any]], int]:
+        return await self._repository.list_payment_events(
+            merchant_id=merchant_id, limit=limit, offset=offset
+        )
+
+    async def list_ledger_transactions(
+        self, *, merchant_id: str, limit: int = 100, offset: int = 0
+    ) -> tuple[list[LedgerTransaction], int]:
+        return await self._repository.list_ledger_transactions(
+            merchant_id=merchant_id, limit=limit, offset=offset
+        )
+
+    async def get_ledger_summary(self, *, merchant_id: str) -> list[dict[str, Any]]:
+        return await self._repository.get_ledger_summary(merchant_id=merchant_id)
 
     async def check_database(self) -> bool:
         return await self._repository.check_database()
 
-    async def capture_payment(self, payment_id: UUID) -> Payment:
-        payment, claimed = await self._repository.claim_capture(payment_id)
+    async def capture_payment(self, payment_id: UUID, *, merchant_id: str) -> Payment:
+        payment, claimed = await self._repository.claim_capture(
+            payment_id, merchant_id=merchant_id
+        )
         if payment is None:
             raise PaymentNotFound(f"Payment {payment_id} was not found")
         if not claimed:

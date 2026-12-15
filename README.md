@@ -1,51 +1,91 @@
 # PayCore — Simulated Payment Processing
 
-PayCore is a beginner-friendly portfolio project demonstrating a provider-independent payment-processing platform. It runs in **simulation mode**: no real cards, bank accounts, or customer funds are processed.
+PayCore is an educational portfolio project demonstrating a provider-independent payment-processing platform. It runs in **simulation mode**: no real cards, bank accounts, or customer funds are processed.
 
-## v0.4 capabilities
+## v0.5 capabilities
 
 - FastAPI payment API with interactive OpenAPI documentation
 - PostgreSQL persistence through async SQLAlchemy and Alembic migrations
 - Simulated provider authorization and capture
-- Durable merchant-scoped idempotency keys
-- Explicit payment lifecycle and persisted payment events
-- Double-entry ledger with a seeded chart of accounts
-- Balanced debit/credit postings committed atomically with successful capture
-- Paginated payment and ledger transaction feeds
-- Persisted payment event history
-- Currency-separated ledger account balances and debit/credit control totals
-- Database connectivity health check and configurable CORS
-- Render Blueprint for deploying the API and PostgreSQL database
-- Automated API, persistence, reporting and ledger tests
+- Durable, merchant-scoped idempotency keys
+- Double-entry ledger with balanced debit/credit postings
+- Paginated payment, event and ledger feeds
+- Merchant API-key authentication using HTTP Bearer tokens
+- SHA-256 hashes stored in configuration; raw API keys are shown only once
+- Merchant identity is derived from the API key, never from a request body
+- Payment, event and ledger queries scoped to the authenticated merchant
+- Authentication fails closed when no API keys are configured
+- Automated authentication, isolation, persistence and ledger tests
 
-## Deploy the API and database
+## Security model
 
-The repository includes `render.yaml`, which describes a simulated PayCore API service and a PostgreSQL 16 database.
+Every payment and operations endpoint requires:
 
-1. Push or fork this repository into your GitHub account.
-2. Sign in to Render and choose **New → Blueprint**.
-3. Select this GitHub repository and branch `v0.4/connected-operations-dashboard`.
-4. Review the proposed web service and database, then apply the Blueprint.
-5. When the service is live, open its `/health` endpoint. A successful response includes `"database": "connected"`.
-6. Copy the service's HTTPS URL. In the PayCore website choose **About this demo**, paste the API URL into **Backend API URL**, and select **Connect API**.
+`Authorization: Bearer <merchant-api-key>`
 
-The Blueprint sets CORS to the current PayCore Wix preview origin. If you later move the dashboard to another domain, update the API service's `CORS_ORIGINS` environment variable to that exact origin (no trailing slash), then redeploy.
+The `/health`, `/docs` and OpenAPI schema endpoints remain public. All other payment and financial-data endpoints require a valid key.
 
-The Blueprint uses Render's free plans for portfolio testing. Free hosted resources have provider-specific limits and should not be treated as a durable production environment. Review the current terms and pricing before using a paid plan.
+PayCore generates high-entropy API keys and stores only their SHA-256 hashes in the `PAYCORE_API_KEYS` environment variable. Each entry maps a key hash to one merchant:
 
+```json
+[
+  {
+    "merchant_id": "merchant-demo",
+    "key_hash": "paste_the_64_character_sha256_hash_here"
+  }
+]
+```
 
-### Free hosting limitations
+The API derives the merchant identity from the authenticated key. The payment creation request must **not** contain a `merchant_id`; attempting to supply one is rejected.
 
-The included Blueprint uses Render free instances for an initial portfolio preview. A free web service can spin down after 15 minutes without traffic and may take about a minute to wake. A free Render Postgres database has a 1 GB limit, no backups, and expires 30 days after creation. Upgrade the database before expiry to retain its data; do not use this free setup for production or as the only copy of important information. Check Render's current [free instance documentation](https://render.com/docs/free) before deployment because provider limits and pricing can change.
+### Generate a local merchant key
+
+From the repository root, run:
+
+```bash
+python -m app.security.generate_api_key merchant-demo
+```
+
+The command displays:
+1. A new plaintext API key. Copy and store it securely; PayCore cannot recover it later.
+2. A JSON entry containing the merchant ID and SHA-256 hash. Put this entry inside the `PAYCORE_API_KEYS` array in your local `.env` file.
+
+For example, after generating a key, your local `.env` contains:
+
+```dotenv
+PAYCORE_API_KEYS='[{"merchant_id":"merchant-demo","key_hash":"paste_generated_hash_here"}]'
+```
+
+For multiple merchants, add one object per key to the same JSON array. Never commit `.env`, paste the plaintext key into GitHub, or put a private key in Wix/browser JavaScript.
+
+### Rotate or revoke a key
+
+- **Rotate:** generate a new key for the merchant and add its hash to the array. Update any trusted server-side caller to use the new plaintext key. Once verified, remove the old hash.
+- **Revoke:** remove the key's hash from the array and restart the API. Requests using that key will then receive `401 Unauthorized`.
+- During a planned rotation, both keys can be present briefly. Keep this overlap as short as practical.
+
+Key provisioning and revocation are intentionally configuration-based in this milestone. There is no public endpoint for creating, listing or revoking keys.
 
 ## Run locally with Docker Compose
 
 Requires Docker Desktop or Docker Engine with the Compose plugin.
 
+Clone the repository and prepare the local environment:
+
 ```bash
 git clone https://github.com/aaryannagpal75-droid/paycore-payment-processing.git
 cd paycore-payment-processing
-git checkout v0.4/connected-operations-dashboard
+cp .env.example .env
+python -m app.security.generate_api_key merchant-demo
+```
+
+Paste the generated hash entry into the `PAYCORE_API_KEYS` array in `.env`. Keep the plaintext key somewhere private for your API requests.
+
+On Windows PowerShell, use `Copy-Item .env.example .env` instead of `cp`.
+
+Start the API and PostgreSQL:
+
+```bash
 docker compose up --build
 ```
 
@@ -55,42 +95,30 @@ The API container waits for PostgreSQL, applies Alembic migrations, and starts F
 - Interactive API docs: http://localhost:8000/docs
 - Health check: http://localhost:8000/health
 
-If startup fails, inspect the API and database logs:
+The health check does not require an API key. Payment and operations endpoints do.
+
+### Make an authenticated payment request
+
+Set the plaintext key you generated in your terminal session (do not put it in source code):
 
 ```bash
-docker compose ps
-docker compose logs --no-color --tail=100 api
-docker compose logs --no-color --tail=100 db
+export PAYCORE_API_KEY='paste_the_plaintext_key_here'
 ```
 
-Stop the containers with `docker compose down`. The named PostgreSQL volume preserves data between restarts. To remove the local demo database as well, use `docker compose down -v`.
+On Windows PowerShell:
 
-## API endpoints
+```powershell
+$env:PAYCORE_API_KEY = "paste_the_plaintext_key_here"
+```
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| GET | `/health` | API and database connectivity |
-| POST | `/payments` | Create and authorize a simulated payment |
-| GET | `/payments?limit=50&offset=0` | Paginated payment list |
-| GET | `/payments/{payment_id}` | Retrieve one payment |
-| POST | `/payments/{payment_id}/capture` | Capture an authorized payment |
-| GET | `/payments/{payment_id}/ledger` | Retrieve a payment's capture journal |
-| GET | `/events?limit=100&offset=0` | Paginated lifecycle event history |
-| GET | `/ledger/transactions?limit=100&offset=0` | Paginated ledger journal feed |
-| GET | `/ledger/summary` | Account balances and currency-level balance checks |
-
-Interactive request and response schemas are available at `/docs`.
-
-## Create, capture and inspect a payment
-
-Create a simulated authorization:
+Create a simulated authorization. Notice that the request does not include a merchant ID; PayCore obtains it from the key.
 
 ```bash
 curl -X POST http://localhost:8000/payments \
+  -H "Authorization: Bearer $PAYCORE_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: order-1001" \
   -d '{
-    "merchant_id": "merchant-demo",
     "amount_minor": 10000,
     "currency": "GBP",
     "payment_method": "simulated_card",
@@ -101,29 +129,37 @@ curl -X POST http://localhost:8000/payments \
 Copy the returned `payment_id`, then capture it:
 
 ```bash
-curl -X POST http://localhost:8000/payments/REPLACE_WITH_PAYMENT_ID/capture
+curl -X POST http://localhost:8000/payments/REPLACE_WITH_PAYMENT_ID/capture \
+  -H "Authorization: Bearer $PAYCORE_API_KEY"
 ```
 
 Inspect the accounting journal:
 
 ```bash
-curl http://localhost:8000/payments/REPLACE_WITH_PAYMENT_ID/ledger
+curl http://localhost:8000/payments/REPLACE_WITH_PAYMENT_ID/ledger \
+  -H "Authorization: Bearer $PAYCORE_API_KEY"
 ```
 
-For a successful simulated capture of 10000 GBP minor units (£100.00), the journal contains:
+The operations endpoints use the same Bearer header:
 
-| Account | Direction | Amount |
-|---|---:|---:|
-| Processor clearing (asset) | Debit | 10000 |
-| Merchant payable (liability) | Credit | 10000 |
+- `GET /payments?limit=50&offset=0`
+- `GET /events?limit=100&offset=0`
+- `GET /ledger/transactions?limit=100&offset=0`
+- `GET /ledger/summary`
 
-Debits and credits balance exactly. The ledger transaction and its two postings commit in the same database transaction as the captured payment state. A unique source reference prevents a second journal transaction for the same capture.
+### Troubleshooting local startup
 
-The simulator declines authorization amounts above 1,000,000 minor units to make a failure path easy to demonstrate. It does not move money.
+```bash
+docker compose ps
+docker compose logs --no-color --tail=100 api
+docker compose logs --no-color --tail=100 db
+```
+
+Stop the containers with `docker compose down`. The named PostgreSQL volume preserves data between restarts. To remove the local demo database as well, use `docker compose down -v`.
 
 ## Run tests locally
 
-The automated test suite uses isolated SQLite databases, so it does not need a local PostgreSQL server.
+The automated test suite uses isolated SQLite databases, so it does not need a local PostgreSQL server or a configured API key:
 
 ```bash
 python -m venv .venv
@@ -136,18 +172,23 @@ pip install -r requirements.txt
 pytest -q
 ```
 
-## Architecture
+The tests inject test-only key hashes. No real API keys are required.
 
-- `app/domain`: payment and ledger domain objects
-- `app/modules/payment_processing`: public interface and orchestration
-- `app/modules/providers`: provider protocol and simulated adapter
-- `app/infrastructure`: SQLAlchemy records, repositories and account seeding
-- `app/api`: HTTP transport and operations reporting
-- `migrations`: versioned database schema
-- `tests`: automated API and persistence tests
-- `docs`: architecture, schema and accounting rules
+## API endpoints
 
-The HTTP layer calls the Payment Processing interface. The module coordinates the provider and repository. PostgreSQL is an adapter detail rather than something the API layer knows about.
+| Method | Endpoint | Purpose | Authentication |
+|---|---|---|---|
+| GET | `/health` | API and database connectivity | Public |
+| POST | `/payments` | Create and authorize a simulated payment | Bearer key |
+| GET | `/payments` | Paginated payments for the key's merchant | Bearer key |
+| GET | `/payments/{payment_id}` | Retrieve one merchant-owned payment | Bearer key |
+| POST | `/payments/{payment_id}/capture` | Capture an authorized merchant-owned payment | Bearer key |
+| GET | `/payments/{payment_id}/ledger` | Retrieve that payment's capture journal | Bearer key |
+| GET | `/events` | Merchant-scoped lifecycle event history | Bearer key |
+| GET | `/ledger/transactions` | Merchant-scoped journal feed | Bearer key |
+| GET | `/ledger/summary` | Merchant-scoped account balances and balance check | Bearer key |
+
+Interactive request and response schemas are available at `/docs`.
 
 ## Ledger and accounting rules
 
@@ -156,15 +197,36 @@ The chart of accounts contains:
 - `processor_clearing` — asset account representing funds due from the simulated processor
 - `merchant_payable` — liability account representing funds owed to the merchant
 
-A successful capture posts a debit to processor clearing and an equal credit to merchant payable. Payment authorization alone creates no journal posting. A declined or uncertain capture creates no ledger transaction. All amounts are integer minor units; each transaction records its currency. Reporting keeps currencies separate rather than adding unlike currencies together.
+A successful capture posts a debit to processor clearing and an equal credit to merchant payable. For a successful simulated capture of 10000 GBP minor units (£100.00), the journal is:
 
-The ledger is append-oriented: this version exposes no update or delete API for postings. It records a single full-amount capture; refunds, fees, settlement, partial capture, and reversing entries are future work. The database checks that journal header totals agree and that posting amounts and directions are valid; application validation verifies the actual posting lines sum to the declared balanced totals.
+| Account | Direction | Amount |
+|---|---:|---:|
+| Processor clearing (asset) | Debit | 10000 |
+| Merchant payable (liability) | Credit | 10000 |
 
-## Financial safety notes and limitations
+The ledger transaction and its two postings commit in the same database transaction as the captured payment state. Reports keep currencies separate and are filtered to the authenticated merchant.
 
-- Authorization, capture and settlement are distinct concepts.
-- Payment events record lifecycle history; ledger postings record accounting movements.
+## Architecture
+
+- `app/domain`: payment and ledger domain objects
+- `app/modules/payment_processing`: payment orchestration and public interface
+- `app/modules/providers`: provider protocol and simulated adapter
+- `app/infrastructure`: SQLAlchemy records, repositories and account seeding
+- `app/security`: API key loading, authentication and key generation
+- `app/api`: HTTP transport and merchant-scoped operations reporting
+- `migrations`: versioned database schema
+- `tests`: automated API, authentication and tenant-isolation tests
+
+The HTTP layer calls the Payment Processing interface. The module coordinates the provider and repository. PostgreSQL is an adapter detail rather than something the API layer knows about.
+
+## Security limitations
+
+- This milestone uses configuration-based API key management, not a full merchant administration console.
+- API keys are long-lived bearer credentials; store them securely, use HTTPS outside local development, and rotate or revoke compromised keys promptly.
+- Rate limiting, per-key permissions, audit trails for key administration and automated secret-manager integration are not implemented.
+- The Wix dashboard remains a browser-based demonstration. Do not put a merchant API key in its JavaScript or local storage. A future connected dashboard needs a trusted server-side integration or a proper user-authentication flow.
 - The simulator does not process real payment credentials or move real funds.
-- This is an educational portfolio project, not a production payment processor.
-- Authentication, merchant authorization, rate limiting, refunds, settlement, fees, webhook processing, durable outbox delivery, and automatic recovery for uncertain provider outcomes are not implemented.
-- Do not expose this API as a real payment service or send real customer data to it.
+- PayCore is an educational portfolio project, not a production payment processor. Refunds, fees, settlement, partial capture, webhooks, an outbox and automated recovery for uncertain provider outcomes are future work.
+- Do not send real customer or payment details to this project.
+
+Hosting is deliberately outside this v0.5 milestone. The project can be developed and tested locally without deploying any cloud resources.

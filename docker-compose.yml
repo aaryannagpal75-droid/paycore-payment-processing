@@ -20,6 +20,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://paycore:paycore@db:5432/paycore
       CORS_ORIGINS: http://localhost:8000,http://127.0.0.1:8000
+      PAYCORE_API_KEYS: "${PAYCORE_API_KEYS:-[]}"
     ports:
       - "8000:8000"
     depends_on:

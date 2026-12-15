@@ -14,12 +14,14 @@ from app.infrastructure.ledger_seed import seed_ledger_accounts
 from app.infrastructure.payment_repository import SqlPaymentRepository
 from app.modules.payment_processing.orchestrator import PaymentOrchestrator
 from app.modules.providers.simulated import SimulatedPaymentProvider
+from app.security.api_keys import load_api_key_registry
 
 
 def create_app(
     database_url: str | None = None,
     *,
     auto_create_schema: bool = False,
+    api_key_registry: dict[str, str] | None = None,
 ) -> FastAPI:
     url = database_url or os.getenv(
         "DATABASE_URL",
@@ -47,8 +49,11 @@ def create_app(
     app = FastAPI(
         title="PayCore",
         description="Simulated, provider-independent payment processing.",
-        version="0.4.0",
+        version="0.5.0",
         lifespan=lifespan,
+    )
+    app.state.api_key_registry = (
+        api_key_registry if api_key_registry is not None else load_api_key_registry()
     )
     allowed_origins = [
         origin.strip()
@@ -60,7 +65,7 @@ def create_app(
         allow_origins=allowed_origins or ["*"],
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "Idempotency-Key"],
+        allow_headers=["Content-Type", "Idempotency-Key", "Authorization"],
     )
     app.state.payment_processing = payment_processing
     app.include_router(build_payments_router(payment_processing))
@@ -81,7 +86,7 @@ def create_app(
         return {
             "status": "healthy",
             "application": "PayCore",
-            "version": "0.4.0",
+            "version": "0.5.0",
             "database": "connected",
         }
 
