@@ -1,9 +1,11 @@
 import hashlib
+import json
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
+from app.security.api_keys import load_api_key_registry
 
 
 DEMO_API_KEY = "pc_live_test_merchant_demo_key"
@@ -384,4 +386,18 @@ def test_events_and_ledger_reports_are_merchant_scoped(client):
     assert other_summary["currency_totals"][0]["debit_total_minor"] == 8700
     assert demo_summary["currency_totals"][0]["credit_total_minor"] == 1300
     assert other_summary["currency_totals"][0]["credit_total_minor"] == 8700
+
+def test_api_key_registry_loads_only_hashes():
+    key_hash = hashlib.sha256(DEMO_API_KEY.encode()).hexdigest()
+    registry = load_api_key_registry(
+        json.dumps([{"merchant_id": "merchant-demo", "key_hash": key_hash}])
+    )
+    assert registry == {key_hash: "merchant-demo"}
+
+
+def test_api_key_registry_rejects_malformed_hashes():
+    with pytest.raises(RuntimeError, match="invalid key_hash"):
+        load_api_key_registry(
+            json.dumps([{"merchant_id": "merchant-demo", "key_hash": "plaintext-key"}])
+        )
 
