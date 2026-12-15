@@ -67,7 +67,6 @@ def test_same_key_with_different_amount_conflicts(client):
     response = client.post(
         "/payments",
         json={
-            "merchant_id": "merchant-demo",
             "amount_minor": 5000,
             "currency": "GBP",
             "payment_method": "simulated_card",
@@ -149,9 +148,13 @@ def test_failed_payment_cannot_be_captured(client):
 
 def test_payment_survives_application_restart(tmp_path):
     database_url = f"sqlite+aiosqlite:///{tmp_path / 'persistent.db'}"
-    first_app = create_app(database_url, auto_create_schema=True)
+    first_app = create_app(
+        database_url, auto_create_schema=True, api_key_registry=API_KEY_REGISTRY
+    )
 
-    with TestClient(first_app) as first_client:
+    with TestClient(
+        first_app, headers={"Authorization": f"Bearer {DEMO_API_KEY}"}
+    ) as first_client:
         payment = create_authorized_payment(
             first_client, key="order-persist-1", amount=3200
         )
@@ -159,8 +162,12 @@ def test_payment_survives_application_restart(tmp_path):
         capture = first_client.post(f"/payments/{payment_id}/capture")
         assert capture.status_code == 200
 
-    second_app = create_app(database_url, auto_create_schema=True)
-    with TestClient(second_app) as second_client:
+    second_app = create_app(
+        database_url, auto_create_schema=True, api_key_registry=API_KEY_REGISTRY
+    )
+    with TestClient(
+        second_app, headers={"Authorization": f"Bearer {DEMO_API_KEY}"}
+    ) as second_client:
         response = second_client.get(f"/payments/{payment_id}")
         ledger = second_client.get(f"/payments/{payment_id}/ledger")
 
