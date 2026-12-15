@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.domain.ledger import LedgerTransaction
@@ -54,6 +54,13 @@ class PaymentResponse(BaseModel):
             created_at=payment.created_at,
             captured_at=payment.captured_at,
         )
+
+
+class PaymentPageResponse(BaseModel):
+    items: list[PaymentResponse]
+    total: int
+    limit: int
+    offset: int
 
 
 class LedgerPostingResponse(BaseModel):
@@ -130,6 +137,20 @@ def build_payments_router(orchestrator: PaymentProcessing) -> APIRouter:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         return PaymentResponse.from_domain(payment)
+
+
+    @routes.get("", response_model=PaymentPageResponse)
+    async def list_payments(
+        limit: int = Query(default=50, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+    ):
+        payments, total = await orchestrator.list_payments(limit=limit, offset=offset)
+        return PaymentPageResponse(
+            items=[PaymentResponse.from_domain(payment) for payment in payments],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     @routes.get("/{payment_id}", response_model=PaymentResponse)
     async def get_payment(payment_id: UUID):

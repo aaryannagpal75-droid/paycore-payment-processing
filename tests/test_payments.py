@@ -31,7 +31,8 @@ def test_health_endpoint(client):
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "healthy"
-    assert response.json()["version"] == "0.3.0"
+    assert response.json()["version"] == "0.4.0"
+    assert response.json()["database"] == "connected"
 
 
 def test_create_payment_is_authorized(client):
@@ -161,3 +162,69 @@ def test_unknown_payment_capture_returns_404(client):
 
     response = client.post(f"/payments/{uuid.uuid4()}/capture")
     assert response.status_code == 404
+
+
+
+def test_payment_list_is_paginated_and_newest_first(client):
+    first = create_authorized_payment(client, key="list-order-1", amount=1000)
+    second = create_authorized_payment(client, key="list-order-2", amount=2000)
+
+    response = client.get("/payments?limit=1&offset=0")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 2
+    assert body["limit"] == 1
+    assert len(body["items"]) == 1
+    assert body["items"][0]["payment_id"] == second["payment_id"]
+
+
+def test_event_history_returns_persisted_lifecycle_events(client):
+    payment = create_authorized_payment(client, key="events-order-1")
+    capture = client.post(f"/payments/{payment['payment_id']}/capture")
+    assert capture.status_code == 200
+
+    response = client.get("/events?limit=20")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] >= 4
+    event_types = [item["event_type"] for item in body["items"]]
+    assert "payment.created" in event_types
+    assert "payment.authorized" in event_types
+    assert "payment.capturing" in event_types
+    assert "payment.captured" in event_types
+    assert all("event_id" in item and "payment_id" in item for item in body["items"])
+
+
+def test_ledger_transaction_feed_and_currency_summary(client):
+    payment = create_authorized_payment(
+        client, key="ledger-feed-order-1", amount=4250
+    )
+    capture = client.post(f"/payments/{payment['payment_id']}/capture")
+    assert capture.status_code == 200
+
+    transactions = client.get("/ledger/transactions?limit=10")
+    assert transactions.status_code == 200
+    assert transactions.json()["total"] == 1
+    assert transactions.json()["items"][0]["reference_id"] == payment["payment_id"]
+    assert transactions.json()["items"][0]["is_balanced"] is True
+
+    summary = client.get("/ledger/summary")
+    assert summary.status_code == 200
+    report = summary.json()
+    assert report["is_balanced"] is True
+    assert report["currency_totals"] == [{
+        "currency": "GBP",
+        "debit_total_minor": 4250,
+        "credit_total_minor": 4250,
+        "is_balanced": True,
+    }]
+    clearing = next(
+        item for item in report["accounts"]
+        if item["account_code"] == "processor_clearing"
+    )
+    assert clearing["net_balance_minor"] == 4250
+
+
+def test_payments_list_rejects_oversized_page(client):
+    response = client.get("/payments?limit=101")
+    assert response.status_code == 422

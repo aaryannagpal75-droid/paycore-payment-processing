@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import selectinload
@@ -148,6 +148,133 @@ class SqlPaymentRepository:
                 )
             )
             return _to_ledger_domain(record) if record else None
+
+
+    async def list_payments(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> tuple[list[Payment], int]:
+        async with self._sessions() as session:
+            total = await session.scalar(select(func.count()).select_from(PaymentRecord))
+            records = (
+                await session.scalars(
+                    select(PaymentRecord)
+                    .order_by(PaymentRecord.created_at.desc())
+                    .limit(limit)
+                    .offset(offset)
+                )
+            ).all()
+            return [_to_domain(record) for record in records], int(total or 0)
+
+    async def list_payment_events(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> tuple[list[dict[str, Any]], int]:
+        async with self._sessions() as session:
+            total = await session.scalar(
+                select(func.count()).select_from(PaymentEventRecord)
+            )
+            records = (
+                await session.scalars(
+                    select(PaymentEventRecord)
+                    .order_by(PaymentEventRecord.created_at.desc())
+                    .limit(limit)
+                    .offset(offset)
+                )
+            ).all()
+            items = [
+                {
+                    "event_id": record.id,
+                    "payment_id": record.payment_id,
+                    "event_type": record.event_type,
+                    "event_data": record.event_data,
+                    "created_at": _aware(record.created_at),
+                }
+                for record in records
+            ]
+            return items, int(total or 0)
+
+    async def list_ledger_transactions(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> tuple[list[LedgerTransaction], int]:
+        async with self._sessions() as session:
+            total = await session.scalar(
+                select(func.count()).select_from(LedgerTransactionRecord)
+            )
+            records = (
+                await session.scalars(
+                    select(LedgerTransactionRecord)
+                    .options(
+                        selectinload(LedgerTransactionRecord.postings).selectinload(
+                            LedgerPostingRecord.account
+                        )
+                    )
+                    .order_by(LedgerTransactionRecord.created_at.desc())
+                    .limit(limit)
+                    .offset(offset)
+                )
+            ).all()
+            return [_to_ledger_domain(record) for record in records], int(total or 0)
+
+    async def get_ledger_summary(self) -> list[dict[str, Any]]:
+        async with self._sessions() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        LedgerAccountRecord.account_code,
+                        LedgerAccountRecord.account_name,
+                        LedgerAccountRecord.account_type,
+                        LedgerTransactionRecord.currency,
+                        LedgerPostingRecord.direction,
+                        func.sum(LedgerPostingRecord.amount_minor).label("amount_minor"),
+                    )
+                    .join(
+                        LedgerPostingRecord,
+                        LedgerPostingRecord.account_id == LedgerAccountRecord.id,
+                    )
+                    .join(
+                        LedgerTransactionRecord,
+                        LedgerTransactionRecord.id == LedgerPostingRecord.transaction_id,
+                    )
+                    .group_by(
+                        LedgerAccountRecord.account_code,
+                        LedgerAccountRecord.account_name,
+                        LedgerAccountRecord.account_type,
+                        LedgerTransactionRecord.currency,
+                        LedgerPostingRecord.direction,
+                    )
+                    .order_by(
+                        LedgerTransactionRecord.currency,
+                        LedgerAccountRecord.account_code,
+                    )
+                )
+            ).all()
+
+        grouped: dict[tuple[str, str, str, str], dict[str, int]] = {}
+        for code, name, account_type, currency, direction, amount in rows:
+            key = (code, name, account_type, currency)
+            grouped.setdefault(key, {"debit_total_minor": 0, "credit_total_minor": 0})
+            field = "debit_total_minor" if direction == "debit" else "credit_total_minor"
+            grouped[key][field] += int(amount or 0)
+
+        return [
+            {
+                "account_code": code,
+                "account_name": name,
+                "account_type": account_type,
+                "currency": currency,
+                **totals,
+                "net_balance_minor": (
+                    totals["debit_total_minor"] - totals["credit_total_minor"]
+                    if account_type == "asset"
+                    else totals["credit_total_minor"] - totals["debit_total_minor"]
+                ),
+            }
+            for (code, name, account_type, currency), totals in grouped.items()
+        ]
+
+    async def check_database(self) -> bool:
+        async with self._sessions() as session:
+            await session.execute(select(1))
+        return True
 
     async def save(self, payment: Payment) -> None:
         async with self._sessions() as session:

@@ -1,6 +1,6 @@
 import hashlib
 import json
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 from app.domain.ledger import LedgerTransaction
@@ -14,7 +14,6 @@ from app.modules.providers.interface import (
     CaptureCommand,
     PaymentProvider,
 )
-
 from app.modules.payment_processing.errors import (
     PaymentNotFound,
     ProviderOutcomeUnknown,
@@ -36,6 +35,27 @@ class PaymentRepository(Protocol):
     async def get_ledger_transaction(
         self, payment_id: UUID
     ) -> LedgerTransaction | None:
+        ...
+
+    async def list_payments(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> tuple[list[Payment], int]:
+        ...
+
+    async def list_payment_events(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> tuple[list[dict[str, Any]], int]:
+        ...
+
+    async def list_ledger_transactions(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> tuple[list[LedgerTransaction], int]:
+        ...
+
+    async def get_ledger_summary(self) -> list[dict[str, Any]]:
+        ...
+
+    async def check_database(self) -> bool:
         ...
 
     async def claim_capture(
@@ -130,6 +150,29 @@ class PaymentOrchestrator:
         self, payment_id: UUID
     ) -> LedgerTransaction | None:
         return await self._repository.get_ledger_transaction(payment_id)
+
+    async def list_payments(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> tuple[list[Payment], int]:
+        return await self._repository.list_payments(limit=limit, offset=offset)
+
+    async def list_events(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> tuple[list[dict[str, Any]], int]:
+        return await self._repository.list_payment_events(limit=limit, offset=offset)
+
+    async def list_ledger_transactions(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> tuple[list[LedgerTransaction], int]:
+        return await self._repository.list_ledger_transactions(
+            limit=limit, offset=offset
+        )
+
+    async def get_ledger_summary(self) -> list[dict[str, Any]]:
+        return await self._repository.get_ledger_summary()
+
+    async def check_database(self) -> bool:
+        return await self._repository.check_database()
 
     async def capture_payment(self, payment_id: UUID) -> Payment:
         payment, claimed = await self._repository.claim_capture(payment_id)
