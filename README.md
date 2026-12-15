@@ -33,6 +33,11 @@ The Blueprint sets CORS to the current PayCore Wix preview origin. If you later 
 
 The Blueprint uses Render's free plans for portfolio testing. Free hosted resources have provider-specific limits and should not be treated as a durable production environment. Review the current terms and pricing before using a paid plan.
 
+
+### Free hosting limitations
+
+The included Blueprint uses Render free instances for an initial portfolio preview. A free web service can spin down after 15 minutes without traffic and may take about a minute to wake. A free Render Postgres database has a 1 GB limit, no backups, and expires 30 days after creation. Upgrade the database before expiry to retain its data; do not use this free setup for production or as the only copy of important information. Check Render's current [free instance documentation](https://render.com/docs/free) before deployment because provider limits and pricing can change.
+
 ## Run locally with Docker Compose
 
 Requires Docker Desktop or Docker Engine with the Compose plugin.
