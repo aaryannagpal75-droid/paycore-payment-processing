@@ -1,5 +1,6 @@
 import hashlib
 import json
+from typing import Any
 from typing import Protocol
 from uuid import UUID
 
@@ -25,6 +26,28 @@ class PaymentRepository(Protocol):
     async def create_or_get(
         self, payment: Payment, request_fingerprint: str
     ) -> tuple[Payment, bool]:
+        ...
+
+
+    async def list_payments(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> tuple[list[Payment], int]:
+        ...
+
+    async def list_payment_events(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> tuple[list[dict[str, Any]], int]:
+        ...
+
+    async def list_ledger_transactions(
+        self, *, limit: int = 100, offset: int = 0
+    ) -> tuple[list[LedgerTransaction], int]:
+        ...
+
+    async def get_ledger_summary(self) -> list[dict[str, Any]]:
+        ...
+
+    async def check_database(self) -> bool:
         ...
 
     async def save(self, payment: Payment) -> None:
