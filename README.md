@@ -2,7 +2,7 @@
 
 PayCore is a beginner-friendly portfolio project demonstrating a provider-independent payment-processing platform. It runs in **simulation mode**: no real cards, bank accounts, or customer funds are processed.
 
-## v0.3 capabilities
+## v0.4 capabilities
 
 - FastAPI payment API with interactive OpenAPI documentation
 - PostgreSQL persistence through async SQLAlchemy and Alembic migrations
@@ -10,18 +10,37 @@ PayCore is a beginner-friendly portfolio project demonstrating a provider-indepe
 - Durable merchant-scoped idempotency keys
 - Explicit payment lifecycle and persisted payment events
 - Double-entry ledger with a seeded chart of accounts
-- Balanced debit/credit postings created atomically with successful capture
-- Unique source references to prevent duplicate journal transactions
-- Ledger lookup endpoint and automated API/persistence tests
+- Balanced debit/credit postings committed atomically with successful capture
+- Paginated payment and ledger transaction feeds
+- Persisted payment event history
+- Currency-separated ledger account balances and debit/credit control totals
+- Database connectivity health check and configurable CORS
+- Render Blueprint for deploying the API and PostgreSQL database
+- Automated API, persistence, reporting and ledger tests
 
-## Run with Docker Compose
+## Deploy the API and database
+
+The repository includes `render.yaml`, which describes a simulated PayCore API service and a PostgreSQL 16 database.
+
+1. Push or fork this repository into your GitHub account.
+2. Sign in to Render and choose **New → Blueprint**.
+3. Select this GitHub repository and branch `v0.4/connected-operations-dashboard`.
+4. Review the proposed web service and database, then apply the Blueprint.
+5. When the service is live, open its `/health` endpoint. A successful response includes `"database": "connected"`.
+6. Copy the service's HTTPS URL. In the PayCore website choose **About this demo**, paste the API URL into **Backend API URL**, and select **Connect API**.
+
+The Blueprint sets CORS to the current PayCore Wix preview origin. If you later move the dashboard to another domain, update the API service's `CORS_ORIGINS` environment variable to that exact origin (no trailing slash), then redeploy.
+
+The Blueprint uses Render's free plans for portfolio testing. Free hosted resources have provider-specific limits and should not be treated as a durable production environment. Review the current terms and pricing before using a paid plan.
+
+## Run locally with Docker Compose
 
 Requires Docker Desktop or Docker Engine with the Compose plugin.
 
 ```bash
 git clone https://github.com/aaryannagpal75-droid/paycore-payment-processing.git
 cd paycore-payment-processing
-git checkout v0.3/double-entry-ledger
+git checkout v0.4/connected-operations-dashboard
 docker compose up --build
 ```
 
@@ -39,17 +58,23 @@ docker compose logs --no-color --tail=100 api
 docker compose logs --no-color --tail=100 db
 ```
 
-Stop the containers:
+Stop the containers with `docker compose down`. The named PostgreSQL volume preserves data between restarts. To remove the local demo database as well, use `docker compose down -v`.
 
-```bash
-docker compose down
-```
+## API endpoints
 
-The named PostgreSQL volume preserves data between restarts. To remove the local demo database as well:
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/health` | API and database connectivity |
+| POST | `/payments` | Create and authorize a simulated payment |
+| GET | `/payments?limit=50&offset=0` | Paginated payment list |
+| GET | `/payments/{payment_id}` | Retrieve one payment |
+| POST | `/payments/{payment_id}/capture` | Capture an authorized payment |
+| GET | `/payments/{payment_id}/ledger` | Retrieve a payment's capture journal |
+| GET | `/events?limit=100&offset=0` | Paginated lifecycle event history |
+| GET | `/ledger/transactions?limit=100&offset=0` | Paginated ledger journal feed |
+| GET | `/ledger/summary` | Account balances and currency-level balance checks |
 
-```bash
-docker compose down -v
-```
+Interactive request and response schemas are available at `/docs`.
 
 ## Create, capture and inspect a payment
 
@@ -87,7 +112,7 @@ For a successful simulated capture of 10000 GBP minor units (£100.00), the jour
 | Processor clearing (asset) | Debit | 10000 |
 | Merchant payable (liability) | Credit | 10000 |
 
-Debits and credits balance exactly. The ledger transaction and its two postings are committed in the same database transaction as the payment's captured state. A unique source reference prevents a second journal transaction for the same capture.
+Debits and credits balance exactly. The ledger transaction and its two postings commit in the same database transaction as the captured payment state. A unique source reference prevents a second journal transaction for the same capture.
 
 The simulator declines authorization amounts above 1,000,000 minor units to make a failure path easy to demonstrate. It does not move money.
 
@@ -98,7 +123,7 @@ The automated test suite uses isolated SQLite databases, so it does not need a l
 ```bash
 python -m venv .venv
 # Windows PowerShell:
-.venv\Scripts\Activate.ps1
+.venv\\Scripts\\Activate.ps1
 # macOS/Linux:
 source .venv/bin/activate
 
@@ -112,7 +137,7 @@ pytest -q
 - `app/modules/payment_processing`: public interface and orchestration
 - `app/modules/providers`: provider protocol and simulated adapter
 - `app/infrastructure`: SQLAlchemy records, repositories and account seeding
-- `app/api`: HTTP transport
+- `app/api`: HTTP transport and operations reporting
 - `migrations`: versioned database schema
 - `tests`: automated API and persistence tests
 - `docs`: architecture, schema and accounting rules
@@ -121,19 +146,20 @@ The HTTP layer calls the Payment Processing interface. The module coordinates th
 
 ## Ledger and accounting rules
 
-The v0.3 chart of accounts contains:
+The chart of accounts contains:
 
 - `processor_clearing` — asset account representing funds due from the simulated processor
 - `merchant_payable` — liability account representing funds owed to the merchant
 
-A successful capture posts a debit to processor clearing and an equal credit to merchant payable. Payment authorization alone creates no journal posting. A declined or uncertain capture creates no ledger transaction. All amounts are integer minor units; the transaction records its currency.
+A successful capture posts a debit to processor clearing and an equal credit to merchant payable. Payment authorization alone creates no journal posting. A declined or uncertain capture creates no ledger transaction. All amounts are integer minor units; each transaction records its currency. Reporting keeps currencies separate rather than adding unlike currencies together.
 
 The ledger is append-oriented: this version exposes no update or delete API for postings. It records a single full-amount capture; refunds, fees, settlement, partial capture, and reversing entries are future work. The database checks that journal header totals agree and that posting amounts and directions are valid; application validation verifies the actual posting lines sum to the declared balanced totals.
 
-## Financial safety notes
+## Financial safety notes and limitations
 
 - Authorization, capture and settlement are distinct concepts.
 - Payment events record lifecycle history; ledger postings record accounting movements.
 - The simulator does not process real payment credentials or move real funds.
 - This is an educational portfolio project, not a production payment processor.
-- Authentication, merchant authorization, a settlement workflow, refunds, webhooks, durable outbox delivery, and automatic recovery for uncertain provider outcomes are not implemented.
+- Authentication, merchant authorization, rate limiting, refunds, settlement, fees, webhook processing, durable outbox delivery, and automatic recovery for uncertain provider outcomes are not implemented.
+- Do not expose this API as a real payment service or send real customer data to it.
