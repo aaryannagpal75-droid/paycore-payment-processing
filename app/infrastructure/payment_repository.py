@@ -126,20 +126,30 @@ class SqlPaymentRepository:
                     )
                 return _to_domain(existing), False
 
-    async def get(self, payment_id: UUID) -> Payment | None:
+    async def get(self, payment_id: UUID, *, merchant_id: str) -> Payment | None:
         async with self._sessions() as session:
-            record = await session.get(PaymentRecord, payment_id)
+            record = await session.scalar(
+                select(PaymentRecord).where(
+                    PaymentRecord.id == payment_id,
+                    PaymentRecord.merchant_id == merchant_id,
+                )
+            )
             return _to_domain(record) if record else None
 
     async def get_ledger_transaction(
-        self, payment_id: UUID
+        self, payment_id: UUID, *, merchant_id: str
     ) -> LedgerTransaction | None:
         async with self._sessions() as session:
             record = await session.scalar(
                 select(LedgerTransactionRecord)
+                .join(
+                    PaymentRecord,
+                    PaymentRecord.id == LedgerTransactionRecord.reference_id,
+                )
                 .where(
                     LedgerTransactionRecord.reference_type == "payment_capture",
                     LedgerTransactionRecord.reference_id == payment_id,
+                    PaymentRecord.merchant_id == merchant_id,
                 )
                 .options(
                     selectinload(LedgerTransactionRecord.postings).selectinload(
@@ -149,15 +159,18 @@ class SqlPaymentRepository:
             )
             return _to_ledger_domain(record) if record else None
 
-
     async def list_payments(
-        self, *, limit: int = 50, offset: int = 0
+        self, *, merchant_id: str, limit: int = 50, offset: int = 0
     ) -> tuple[list[Payment], int]:
         async with self._sessions() as session:
-            total = await session.scalar(select(func.count()).select_from(PaymentRecord))
+            scope = PaymentRecord.merchant_id == merchant_id
+            total = await session.scalar(
+                select(func.count()).select_from(PaymentRecord).where(scope)
+            )
             records = (
                 await session.scalars(
                     select(PaymentRecord)
+                    .where(scope)
                     .order_by(PaymentRecord.created_at.desc())
                     .limit(limit)
                     .offset(offset)
@@ -166,15 +179,20 @@ class SqlPaymentRepository:
             return [_to_domain(record) for record in records], int(total or 0)
 
     async def list_payment_events(
-        self, *, limit: int = 100, offset: int = 0
+        self, *, merchant_id: str, limit: int = 100, offset: int = 0
     ) -> tuple[list[dict[str, Any]], int]:
         async with self._sessions() as session:
             total = await session.scalar(
-                select(func.count()).select_from(PaymentEventRecord)
+                select(func.count())
+                .select_from(PaymentEventRecord)
+                .join(PaymentRecord, PaymentRecord.id == PaymentEventRecord.payment_id)
+                .where(PaymentRecord.merchant_id == merchant_id)
             )
             records = (
                 await session.scalars(
                     select(PaymentEventRecord)
+                    .join(PaymentRecord, PaymentRecord.id == PaymentEventRecord.payment_id)
+                    .where(PaymentRecord.merchant_id == merchant_id)
                     .order_by(PaymentEventRecord.created_at.desc())
                     .limit(limit)
                     .offset(offset)
@@ -193,15 +211,32 @@ class SqlPaymentRepository:
             return items, int(total or 0)
 
     async def list_ledger_transactions(
-        self, *, limit: int = 100, offset: int = 0
+        self, *, merchant_id: str, limit: int = 100, offset: int = 0
     ) -> tuple[list[LedgerTransaction], int]:
         async with self._sessions() as session:
             total = await session.scalar(
-                select(func.count()).select_from(LedgerTransactionRecord)
+                select(func.count())
+                .select_from(LedgerTransactionRecord)
+                .join(
+                    PaymentRecord,
+                    PaymentRecord.id == LedgerTransactionRecord.reference_id,
+                )
+                .where(
+                    LedgerTransactionRecord.reference_type == "payment_capture",
+                    PaymentRecord.merchant_id == merchant_id,
+                )
             )
             records = (
                 await session.scalars(
                     select(LedgerTransactionRecord)
+                    .join(
+                        PaymentRecord,
+                        PaymentRecord.id == LedgerTransactionRecord.reference_id,
+                    )
+                    .where(
+                        LedgerTransactionRecord.reference_type == "payment_capture",
+                        PaymentRecord.merchant_id == merchant_id,
+                    )
                     .options(
                         selectinload(LedgerTransactionRecord.postings).selectinload(
                             LedgerPostingRecord.account
@@ -214,7 +249,7 @@ class SqlPaymentRepository:
             ).all()
             return [_to_ledger_domain(record) for record in records], int(total or 0)
 
-    async def get_ledger_summary(self) -> list[dict[str, Any]]:
+    async def get_ledger_summary(self, *, merchant_id: str) -> list[dict[str, Any]]:
         async with self._sessions() as session:
             rows = (
                 await session.execute(
@@ -233,6 +268,14 @@ class SqlPaymentRepository:
                     .join(
                         LedgerTransactionRecord,
                         LedgerTransactionRecord.id == LedgerPostingRecord.transaction_id,
+                    )
+                    .join(
+                        PaymentRecord,
+                        PaymentRecord.id == LedgerTransactionRecord.reference_id,
+                    )
+                    .where(
+                        LedgerTransactionRecord.reference_type == "payment_capture",
+                        PaymentRecord.merchant_id == merchant_id,
                     )
                     .group_by(
                         LedgerAccountRecord.account_code,
@@ -309,15 +352,19 @@ class SqlPaymentRepository:
                     )
 
     async def claim_capture(
-        self, payment_id: UUID
+        self, payment_id: UUID, *, merchant_id: str
     ) -> tuple[Payment | None, bool]:
-        """Atomically claim capture so only one request calls the provider."""
+        """Atomically claim a capture only for the authenticated merchant."""
         async with self._sessions() as session:
             async with session.begin():
+                scope = (
+                    PaymentRecord.id == payment_id,
+                    PaymentRecord.merchant_id == merchant_id,
+                )
                 result = await session.execute(
                     update(PaymentRecord)
                     .where(
-                        PaymentRecord.id == payment_id,
+                        *scope,
                         PaymentRecord.status.in_(
                             [
                                 PaymentStatus.AUTHORIZED.value,
@@ -330,7 +377,9 @@ class SqlPaymentRepository:
                         updated_at=datetime.now(timezone.utc),
                     )
                 )
-                record = await session.get(PaymentRecord, payment_id)
+                record = await session.scalar(
+                    select(PaymentRecord).where(*scope)
+                )
                 if record is None:
                     return None, False
 
