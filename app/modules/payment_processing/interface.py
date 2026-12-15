@@ -19,35 +19,39 @@ class PaymentProcessing(Protocol):
     ) -> Payment:
         ...
 
-    async def get_payment(self, payment_id: UUID) -> Payment | None:
+    async def get_payment(
+        self, payment_id: UUID, *, merchant_id: str
+    ) -> Payment | None:
         ...
 
-    async def capture_payment(self, payment_id: UUID) -> Payment:
+    async def capture_payment(
+        self, payment_id: UUID, *, merchant_id: str
+    ) -> Payment:
         ...
 
 
     async def list_payments(
-        self, *, limit: int = 50, offset: int = 0
+        self, *, merchant_id: str, limit: int = 50, offset: int = 0
     ) -> tuple[list[Payment], int]:
         ...
 
     async def list_events(
-        self, *, limit: int = 100, offset: int = 0
+        self, *, merchant_id: str, limit: int = 100, offset: int = 0
     ) -> tuple[list[dict[str, Any]], int]:
         ...
 
     async def list_ledger_transactions(
-        self, *, limit: int = 100, offset: int = 0
+        self, *, merchant_id: str, limit: int = 100, offset: int = 0
     ) -> tuple[list[LedgerTransaction], int]:
         ...
 
-    async def get_ledger_summary(self) -> list[dict[str, Any]]:
+    async def get_ledger_summary(self, *, merchant_id: str) -> list[dict[str, Any]]:
         ...
 
     async def check_database(self) -> bool:
         ...
 
     async def get_ledger_transaction(
-        self, payment_id: UUID
+        self, payment_id: UUID, *, merchant_id: str
     ) -> LedgerTransaction | None:
         ...
