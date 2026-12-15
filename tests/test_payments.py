@@ -1,14 +1,29 @@
+import hashlib
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
 
 
+DEMO_API_KEY = "pc_live_test_merchant_demo_key"
+OTHER_API_KEY = "pc_live_test_merchant_other_key"
+API_KEY_REGISTRY = {
+    hashlib.sha256(DEMO_API_KEY.encode()).hexdigest(): "merchant-demo",
+    hashlib.sha256(OTHER_API_KEY.encode()).hexdigest(): "merchant-other",
+}
+OTHER_HEADERS = {"Authorization": f"Bearer {OTHER_API_KEY}"}
+
+
 @pytest.fixture
 def client(tmp_path):
     database_url = f"sqlite+aiosqlite:///{tmp_path / 'paycore-test.db'}"
-    app = create_app(database_url, auto_create_schema=True)
-    with TestClient(app) as test_client:
+    app = create_app(
+        database_url, auto_create_schema=True, api_key_registry=API_KEY_REGISTRY
+    )
+    with TestClient(
+        app, headers={"Authorization": f"Bearer {DEMO_API_KEY}"}
+    ) as test_client:
         yield test_client
 
 
@@ -16,7 +31,6 @@ def create_authorized_payment(client, key="order-test-1", amount=10000):
     response = client.post(
         "/payments",
         json={
-            "merchant_id": "merchant-demo",
             "amount_minor": amount,
             "currency": "GBP",
             "payment_method": "simulated_card",
@@ -31,7 +45,7 @@ def test_health_endpoint(client):
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "healthy"
-    assert response.json()["version"] == "0.4.0"
+    assert response.json()["version"] == "0.5.0"
     assert response.json()["database"] == "connected"
 
 
@@ -228,3 +242,139 @@ def test_ledger_transaction_feed_and_currency_summary(client):
 def test_payments_list_rejects_oversized_page(client):
     response = client.get("/payments?limit=101")
     assert response.status_code == 422
+
+def test_protected_routes_reject_missing_api_key(client):
+    response = client.get("/payments", headers={"Authorization": ""})
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_protected_routes_reject_invalid_api_key(client):
+    response = client.get(
+        "/ledger/summary",
+        headers={"Authorization": "Bearer pc_live_not_a_valid_key"},
+    )
+    assert response.status_code == 401
+
+
+def test_authentication_fails_closed_when_no_keys_are_configured(tmp_path):
+    database_url = f"sqlite+aiosqlite:///{tmp_path / 'unconfigured.db'}"
+    app = create_app(database_url, auto_create_schema=True, api_key_registry={})
+    with TestClient(app) as unconfigured_client:
+        assert unconfigured_client.get("/health").status_code == 200
+        response = unconfigured_client.get("/payments")
+    assert response.status_code == 503
+
+
+def test_request_cannot_supply_its_own_merchant_id(client):
+    response = client.post(
+        "/payments",
+        json={
+            "merchant_id": "merchant-other",
+            "amount_minor": 1000,
+            "currency": "GBP",
+            "payment_method": "simulated_card",
+            "idempotency_key": "spoof-merchant-1",
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_payment_lookup_and_capture_are_merchant_scoped(client):
+    demo_payment = create_authorized_payment(
+        client, key="merchant-scope-demo-1", amount=1100
+    )
+    other_response = client.post(
+        "/payments",
+        headers=OTHER_HEADERS,
+        json={
+            "amount_minor": 2200,
+            "currency": "GBP",
+            "payment_method": "simulated_card",
+            "idempotency_key": "merchant-scope-other-1",
+        },
+    )
+    assert other_response.status_code == 201
+    other_payment = other_response.json()
+
+    demo_list = client.get("/payments")
+    other_list = client.get("/payments", headers=OTHER_HEADERS)
+    assert demo_list.json()["total"] == 1
+    assert demo_list.json()["items"][0]["merchant_id"] == "merchant-demo"
+    assert other_list.json()["total"] == 1
+    assert other_list.json()["items"][0]["merchant_id"] == "merchant-other"
+
+    assert client.get(f"/payments/{other_payment['payment_id']}").status_code == 404
+    assert client.post(
+        f"/payments/{other_payment['payment_id']}/capture"
+    ).status_code == 404
+    assert client.get(
+        f"/payments/{other_payment['payment_id']}/ledger"
+    ).status_code == 404
+
+    other_capture = client.post(
+        f"/payments/{other_payment['payment_id']}/capture",
+        headers=OTHER_HEADERS,
+    )
+    assert other_capture.status_code == 200
+    assert other_capture.json()["status"] == "captured"
+    assert client.get(
+        f"/payments/{other_payment['payment_id']}/ledger",
+        headers=OTHER_HEADERS,
+    ).status_code == 200
+    assert client.get(f"/payments/{demo_payment['payment_id']}").status_code == 200
+
+
+def test_events_and_ledger_reports_are_merchant_scoped(client):
+    demo_payment = create_authorized_payment(
+        client, key="merchant-report-demo-1", amount=1300
+    )
+    assert client.post(
+        f"/payments/{demo_payment['payment_id']}/capture"
+    ).status_code == 200
+
+    other_created = client.post(
+        "/payments",
+        headers=OTHER_HEADERS,
+        json={
+            "amount_minor": 8700,
+            "currency": "GBP",
+            "payment_method": "simulated_card",
+            "idempotency_key": "merchant-report-other-1",
+        },
+    )
+    assert other_created.status_code == 201
+    other_payment_id = other_created.json()["payment_id"]
+    assert client.post(
+        f"/payments/{other_payment_id}/capture", headers=OTHER_HEADERS
+    ).status_code == 200
+
+    demo_events = client.get("/events?limit=20")
+    other_events = client.get("/events?limit=20", headers=OTHER_HEADERS)
+    assert demo_events.json()["total"] == 4
+    assert other_events.json()["total"] == 4
+    assert all(
+        item["payment_id"] == demo_payment["payment_id"]
+        for item in demo_events.json()["items"]
+    )
+    assert all(
+        item["payment_id"] == other_payment_id
+        for item in other_events.json()["items"]
+    )
+
+    demo_transactions = client.get("/ledger/transactions")
+    other_transactions = client.get(
+        "/ledger/transactions", headers=OTHER_HEADERS
+    )
+    assert demo_transactions.json()["total"] == 1
+    assert other_transactions.json()["total"] == 1
+    assert demo_transactions.json()["items"][0]["reference_id"] == demo_payment["payment_id"]
+    assert other_transactions.json()["items"][0]["reference_id"] == other_payment_id
+
+    demo_summary = client.get("/ledger/summary").json()
+    other_summary = client.get("/ledger/summary", headers=OTHER_HEADERS).json()
+    assert demo_summary["currency_totals"][0]["debit_total_minor"] == 1300
+    assert other_summary["currency_totals"][0]["debit_total_minor"] == 8700
+    assert demo_summary["currency_totals"][0]["credit_total_minor"] == 1300
+    assert other_summary["currency_totals"][0]["credit_total_minor"] == 8700
+
