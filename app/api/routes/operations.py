@@ -32,6 +32,41 @@ class LedgerTransactionPageResponse(BaseModel):
     offset: int
 
 
+class ReconciliationCurrencyResponse(BaseModel):
+    currency: str
+    captured_payment_total_minor: int
+    ledger_debit_total_minor: int
+    ledger_credit_total_minor: int
+    debit_variance_minor: int
+    credit_variance_minor: int
+    is_balanced: bool
+    is_reconciled: bool
+
+
+class ReconciliationExceptionResponse(BaseModel):
+    exception_type: str
+    payment_id: UUID
+    currency: str
+    expected_amount_minor: int | None = None
+    ledger_currency: str | None = None
+    ledger_debit_total_minor: int | None = None
+    ledger_credit_total_minor: int | None = None
+    posting_debit_total_minor: int | None = None
+    posting_credit_total_minor: int | None = None
+    posting_count: int | None = None
+    reasons: list[str] | None = None
+    message: str
+
+
+class ReconciliationReportResponse(BaseModel):
+    is_reconciled: bool
+    captured_payment_count: int
+    ledger_transaction_count: int
+    matched_payment_count: int
+    exception_count: int
+    currency_totals: list[ReconciliationCurrencyResponse]
+    exceptions: list[ReconciliationExceptionResponse]
+
 def build_operations_router(orchestrator: PaymentProcessing) -> APIRouter:
     routes = APIRouter(tags=["operations"])
 
@@ -69,6 +104,15 @@ def build_operations_router(orchestrator: PaymentProcessing) -> APIRouter:
             limit=limit,
             offset=offset,
         )
+
+    @routes.get("/reconciliation/report", response_model=ReconciliationReportResponse)
+    async def reconciliation_report(
+        merchant: MerchantPrincipal = Depends(require_merchant),
+    ):
+        report = await orchestrator.get_reconciliation_report(
+            merchant_id=merchant.merchant_id
+        )
+        return ReconciliationReportResponse(**report)
 
     @routes.get("/ledger/summary")
     async def ledger_summary(
