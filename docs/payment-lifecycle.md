@@ -1,33 +1,45 @@
 # Payment lifecycle
 
-## States in v0.2
+## States
 
-- `pending`: payment intent has been persisted; authorization has not been confirmed.
-- `authorized`: simulated provider approved authorization.
-- `capturing`: one capture request has atomically claimed the payment and is awaiting a provider outcome.
-- `captured`: provider confirmed capture.
-- `capture_failed`: provider definitively declined capture; another capture attempt can be claimed.
-- `failed`: authorization was definitively declined.
-- `requires_action`: reserved for a future customer-authentication flow.
-- `cancelled`: reserved for a future cancellation operation.
+- pending: the payment intent has been persisted; authorization has not been confirmed.
+- authorized: the simulated provider approved authorization.
+- capturing: a capture request atomically claimed the payment and is awaiting a provider outcome.
+- captured: the simulated provider confirmed capture.
+- capture_failed: the provider definitively declined capture; another capture attempt can be claimed.
+- failed: authorization was definitively declined.
+- requires_action: reserved for a future customer-authentication flow.
+- cancelled: reserved for a future cancellation operation.
 
-## Transitions
+## Supported transitions
 
-```text
+~~~text
 pending -> authorized | failed
 authorized -> capturing
 capture_failed -> capturing
 capturing -> captured | capture_failed
-```
+~~~
 
-Capture is full-amount only in v0.2. Partial capture is not supported.
+Capture is full-amount only. Partial capture is not supported.
 
-## Concurrency and unknown provider outcomes
+## Concurrency and idempotency
 
-The repository uses a conditional database update to change a payment from `authorized` (or `capture_failed`) to `capturing`. Only the request that updates one row may call the provider. A repeated capture request observes the non-capturable state and receives a conflict.
+The repository uses a conditional database update to move a payment from authorized (or capture_failed) to capturing. Only the request that successfully updates the row may call the provider. Repeated or concurrent capture requests cannot both claim the same payment.
 
-The provider capture receives a stable idempotency key derived from the payment ID. If the provider call raises an exception, the payment remains `capturing`; the system must reconcile that outcome before trying again. A timeout is not evidence that the provider did nothing.
+Payment creation uses a durable idempotency key scoped to the merchant. Reusing the same key with the same request returns the existing payment; reusing it with different payment input returns a conflict.
+
+## Unknown provider outcomes
+
+A provider request can time out after it may have been sent. A timeout is not evidence that the provider did nothing.
+
+When the outcome is uncertain, the payment remains in pending (authorization) or capturing (capture). The system does not blindly retry. A controlled provider-status recovery workflow and webhook ingestion are future work.
 
 ## Financial meaning
 
-Authorization is not capture. Capture is not settlement. v0.2 simulates authorization and capture responses; it does not connect to banking rails, move customer funds, or confirm settlement.
+Authorization is not capture. Capture is not settlement.
+
+A successful simulated capture writes a double-entry journal: debit processor clearing and credit merchant payable for equal amounts. The payment state, capture event and journal entries commit together in one database transaction.
+
+The v0.6 reconciliation report compares captured payments with the corresponding local capture journals. It does not reconcile against external processor statements or confirm bank settlement.
+
+PayCore simulates provider responses. It does not connect to banking rails, move customer funds or process real payment credentials.
