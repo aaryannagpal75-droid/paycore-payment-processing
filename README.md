@@ -1,119 +1,108 @@
 # PayCore — Simulated Payment Processing
 
-PayCore is an educational portfolio project demonstrating a provider-independent payment-processing platform. It runs in **simulation mode**: no real cards, bank accounts, or customer funds are processed.
+![PayCore tests](https://github.com/aaryannagpal75-droid/paycore-payment-processing/actions/workflows/tests.yml/badge.svg?branch=main)
 
-## v0.5 capabilities
+PayCore is an educational portfolio project demonstrating a provider-independent payment-processing backend. It runs entirely in **simulation mode**: it does not process real cards, bank accounts, or customer funds.
 
-- FastAPI payment API with interactive OpenAPI documentation
-- PostgreSQL persistence through async SQLAlchemy and Alembic migrations
-- Simulated provider authorization and capture
-- Durable, merchant-scoped idempotency keys
-- Double-entry ledger with balanced debit/credit postings
-- Paginated payment, event and ledger feeds
-- Merchant API-key authentication using HTTP Bearer tokens
-- SHA-256 hashes stored in configuration; raw API keys are shown only once
-- Merchant identity is derived from the API key, never from a request body
-- Payment, event and ledger queries scoped to the authenticated merchant
-- Authentication fails closed when no API keys are configured
-- Automated authentication, isolation, persistence and ledger tests
+**Current portfolio milestone: v0.6**
 
-## Security model
+## Project links
 
-Every payment and operations endpoint requires:
+- [Interactive API documentation](https://paycore-api-production-48caf3a6.up.railway.app/docs)
+- [API health endpoint](https://paycore-api-production-48caf3a6.up.railway.app/health)
+- [Architecture](docs/architecture.md)
+- [Payment lifecycle](docs/payment-lifecycle.md)
+- [Database schema](docs/database-schema.md)
+- [Reconciliation report guide and example](docs/reconciliation-report.md)
 
-`Authorization: Bearer <merchant-api-key>`
+The hosted OpenAPI documentation and health endpoint are public. Payment and operations endpoints require a merchant Bearer API key. **No demo API key is published.**
 
-The `/health`, `/docs` and OpenAPI schema endpoints remain public. All other payment and financial-data endpoints require a valid key.
+## What it demonstrates
 
-PayCore generates high-entropy API keys and stores only their SHA-256 hashes in the `PAYCORE_API_KEYS` environment variable. Each entry maps a key hash to one merchant:
+- **Payment API:** FastAPI endpoints for creating, retrieving, listing and capturing simulated payments.
+- **Provider abstraction:** payment orchestration depends on a provider interface; the included provider is a deterministic simulator.
+- **Idempotency:** durable idempotency keys are scoped to a merchant. A request fingerprint prevents a key from being reused with different payment input.
+- **Merchant authentication:** high-entropy Bearer API keys are validated using SHA-256 hashes stored in configuration. The authenticated key determines the merchant identity; clients cannot choose a merchant by sending a request field.
+- **Tenant isolation:** payment, event, ledger and reconciliation queries are scoped to the authenticated merchant.
+- **Double-entry ledger:** a successful capture creates a debit to processor clearing and an equal credit to merchant payable. The captured payment state and journal entries commit in one database transaction.
+- **Payment-to-ledger reconciliation:** the authenticated merchant can compare captured payments with their capture journals, inspect currency-level totals and variances, and review exceptions.
+- **Persistence and migrations:** PostgreSQL, asynchronous SQLAlchemy sessions and Alembic migrations.
+- **Automated checks:** pytest coverage and a GitHub Actions workflow that compiles Python, applies PostgreSQL migrations and runs the test suite.
+- **Deployment:** the API and PostgreSQL database are hosted on Railway.
 
-```json
-[
-  {
-    "merchant_id": "merchant-demo",
-    "key_hash": "paste_the_64_character_sha256_hash_here"
-  }
-]
-```
+## Technology
 
-The API derives the merchant identity from the authenticated key. The payment creation request must **not** contain a `merchant_id`; attempting to supply one is rejected.
+Python · FastAPI · Pydantic · PostgreSQL · SQLAlchemy · Alembic · Docker Compose · Pytest · HTTPX · GitHub Actions · Railway
 
-### Generate a local merchant key
+## Architecture at a glance
 
-From the repository root, run:
+PayCore is a modular monolith. The HTTP layer handles transport and authentication, the Payment Processing module owns orchestration and lifecycle decisions, and infrastructure adapters handle persistence and the simulated provider.
 
-```bash
-python -m app.security.generate_api_key merchant-demo
-```
+~~~mermaid
+flowchart LR
+    Client["Merchant client"] --> API["FastAPI routes"]
+    API --> Auth["Bearer API-key authentication"]
+    Auth --> Core["Payment Processing module"]
+    Core --> Provider["Simulated provider"]
+    Core --> Repo["SQLAlchemy repository"]
+    Repo --> DB[("PostgreSQL")]
+    API --> Ops["Merchant-scoped operations"]
+    Ops --> Repo
+    Repo --> Ledger["Double-entry capture journals"]
+    Repo --> Recon["Payment-to-ledger reconciliation"]
+~~~
 
-The command displays:
-1. A new plaintext API key. Copy and store it securely; PayCore cannot recover it later.
-2. A JSON entry containing the merchant ID and SHA-256 hash. Put this entry inside the `PAYCORE_API_KEYS` array in your local `.env` file.
+See [docs/architecture.md](docs/architecture.md) for the payment and capture flows, consistency boundaries and current limitations.
 
-For example, after generating a key, your local `.env` contains:
+## Run locally
 
-```dotenv
-PAYCORE_API_KEYS='[{"merchant_id":"merchant-demo","key_hash":"paste_generated_hash_here"}]'
-```
+### Requirements
 
-For multiple merchants, add one object per key to the same JSON array. Never commit `.env`, paste the plaintext key into GitHub, or put a private key in Wix/browser JavaScript.
+- Python 3.11 or newer
+- Docker Desktop or Docker Engine with the Compose plugin
 
-### Rotate or revoke a key
+### 1. Clone the repository and configure a merchant key
 
-- **Rotate:** generate a new key for the merchant and add its hash to the array. Update any trusted server-side caller to use the new plaintext key. Once verified, remove the old hash.
-- **Revoke:** remove the key's hash from the array and restart the API. Requests using that key will then receive `401 Unauthorized`.
-- During a planned rotation, both keys can be present briefly. Keep this overlap as short as practical.
-
-Key provisioning and revocation are intentionally configuration-based in this milestone. There is no public endpoint for creating, listing or revoking keys.
-
-## Run locally with Docker Compose
-
-Requires Docker Desktop or Docker Engine with the Compose plugin.
-
-Clone the repository and prepare the local environment:
-
-```bash
+~~~bash
 git clone https://github.com/aaryannagpal75-droid/paycore-payment-processing.git
 cd paycore-payment-processing
 cp .env.example .env
 python -m app.security.generate_api_key merchant-demo
-```
+~~~
 
-Paste the generated hash entry into the `PAYCORE_API_KEYS` array in `.env`. Keep the plaintext key somewhere private for your API requests.
+On Windows PowerShell, use Copy-Item .env.example .env instead of cp.
 
-On Windows PowerShell, use `Copy-Item .env.example .env` instead of `cp`.
+The key-generation command displays a plaintext API key and a configuration entry containing its SHA-256 hash. Keep the plaintext key private. Put the generated hash entry in the PAYCORE_API_KEYS JSON array in your local .env file. Do not commit .env or paste a key into source code.
 
-Start the API and PostgreSQL:
+### 2. Start the API and database
 
-```bash
+~~~bash
 docker compose up --build
-```
+~~~
 
-The API container waits for PostgreSQL, applies Alembic migrations, and starts FastAPI.
+The API container applies Alembic migrations before starting FastAPI.
 
 - API: http://localhost:8000
-- Interactive API docs: http://localhost:8000/docs
+- Interactive docs: http://localhost:8000/docs
 - Health check: http://localhost:8000/health
 
-The health check does not require an API key. Payment and operations endpoints do.
+### 3. Create and capture a simulated payment
 
-### Make an authenticated payment request
+Set the plaintext key in your terminal session, not in the repository:
 
-Set the plaintext key you generated in your terminal session (do not put it in source code):
+~~~bash
+export PAYCORE_API_KEY='your-generated-plaintext-key'
+~~~
 
-```bash
-export PAYCORE_API_KEY='paste_the_plaintext_key_here'
-```
+PowerShell:
 
-On Windows PowerShell:
+~~~powershell
+$env:PAYCORE_API_KEY = "your-generated-plaintext-key"
+~~~
 
-```powershell
-$env:PAYCORE_API_KEY = "paste_the_plaintext_key_here"
-```
+Create an authorization:
 
-Create a simulated authorization. Notice that the request does not include a merchant ID; PayCore obtains it from the key.
-
-```bash
+~~~bash
 curl -X POST http://localhost:8000/payments \
   -H "Authorization: Bearer $PAYCORE_API_KEY" \
   -H "Content-Type: application/json" \
@@ -124,109 +113,85 @@ curl -X POST http://localhost:8000/payments \
     "payment_method": "simulated_card",
     "idempotency_key": "order-1001"
   }'
-```
+~~~
 
-Copy the returned `payment_id`, then capture it:
+Copy the returned payment ID and capture the payment:
 
-```bash
+~~~bash
 curl -X POST http://localhost:8000/payments/REPLACE_WITH_PAYMENT_ID/capture \
   -H "Authorization: Bearer $PAYCORE_API_KEY"
-```
+~~~
 
-Inspect the accounting journal:
+Inspect the capture journal:
 
-```bash
+~~~bash
 curl http://localhost:8000/payments/REPLACE_WITH_PAYMENT_ID/ledger \
   -H "Authorization: Bearer $PAYCORE_API_KEY"
-```
+~~~
 
-The operations endpoints use the same Bearer header:
+A successful simulated capture of 10000 GBP minor units represents £100.00. The ledger records an equal debit and credit; it does not represent a real movement of funds.
 
-- `GET /payments?limit=50&offset=0`
-- `GET /events?limit=100&offset=0`
-- `GET /ledger/transactions?limit=100&offset=0`
-- `GET /ledger/summary`
+## API surface
 
-### Troubleshooting local startup
+All payment and operations endpoints require:
 
-```bash
-docker compose ps
-docker compose logs --no-color --tail=100 api
-docker compose logs --no-color --tail=100 db
-```
+~~~http
+Authorization: Bearer <merchant-api-key>
+~~~
 
-Stop the containers with `docker compose down`. The named PostgreSQL volume preserves data between restarts. To remove the local demo database as well, use `docker compose down -v`.
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | /health | API and database health check (public) |
+| POST | /payments | Create and authorize a simulated payment |
+| GET | /payments | List payments for the authenticated merchant |
+| GET | /payments/{payment_id} | Retrieve a merchant-owned payment |
+| POST | /payments/{payment_id}/capture | Capture an authorized payment |
+| GET | /payments/{payment_id}/ledger | Retrieve the payment's capture journal |
+| GET | /events | Paginated merchant-scoped lifecycle events |
+| GET | /ledger/transactions | Paginated merchant-scoped journal feed |
+| GET | /ledger/summary | Merchant-scoped account balances and balance check |
+| GET | /reconciliation/report | Reconcile captured payments against capture journals |
 
-## Run tests locally
+The /docs and OpenAPI schema are public for exploration. Protected endpoints require a valid merchant API key configured by the operator. See [docs/reconciliation-report.md](docs/reconciliation-report.md) for the response structure and a fictional example.
 
-The automated test suite uses isolated SQLite databases, so it does not need a local PostgreSQL server or a configured API key:
+## Run the automated tests
 
-```bash
+The tests use isolated SQLite databases and test-only credentials:
+
+~~~bash
 python -m venv .venv
-# Windows PowerShell:
-.venv\\Scripts\\Activate.ps1
-# macOS/Linux:
+
+# macOS / Linux
 source .venv/bin/activate
+
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
 
 pip install -r requirements.txt
 pytest -q
-```
+~~~
 
-The tests inject test-only key hashes. No real API keys are required.
+The GitHub Actions workflow additionally checks Python compilation and verifies the Alembic migrations against PostgreSQL before running pytest.
 
-## API endpoints
+## Security and scope
 
-| Method | Endpoint | Purpose | Authentication |
-|---|---|---|---|
-| GET | `/health` | API and database connectivity | Public |
-| POST | `/payments` | Create and authorize a simulated payment | Bearer key |
-| GET | `/payments` | Paginated payments for the key's merchant | Bearer key |
-| GET | `/payments/{payment_id}` | Retrieve one merchant-owned payment | Bearer key |
-| POST | `/payments/{payment_id}/capture` | Capture an authorized merchant-owned payment | Bearer key |
-| GET | `/payments/{payment_id}/ledger` | Retrieve that payment's capture journal | Bearer key |
-| GET | `/events` | Merchant-scoped lifecycle event history | Bearer key |
-| GET | `/ledger/transactions` | Merchant-scoped journal feed | Bearer key |
-| GET | `/ledger/summary` | Merchant-scoped account balances and balance check | Bearer key |
+- This is an **educational simulator**, not a production payment processor.
+- It does not process real payment credentials, cards, bank accounts or customer funds. Do not submit real customer or payment information.
+- API keys are long-lived Bearer credentials. Store them in a trusted server-side environment, use HTTPS outside local development, and rotate or revoke hashes through configuration.
+- Key provisioning is configuration-based; there is no merchant administration API or self-service key-management console.
+- Rate limiting, per-key permissions, administrative audit trails and automated secret-manager integration are not implemented.
+- Full refunds, reversals, partial capture, fees, settlement, provider webhooks, transactional outbox delivery and automated recovery for uncertain provider outcomes are outside the current milestone.
+- The reconciliation endpoint compares PayCore's own captured-payment records with PayCore's local ledger journals. It is not an external processor statement reconciliation or settlement system.
+- No PCI DSS or production-readiness claim is made.
 
-Interactive request and response schemas are available at `/docs`.
+## Repository layout
 
-## Ledger and accounting rules
-
-The chart of accounts contains:
-
-- `processor_clearing` — asset account representing funds due from the simulated processor
-- `merchant_payable` — liability account representing funds owed to the merchant
-
-A successful capture posts a debit to processor clearing and an equal credit to merchant payable. For a successful simulated capture of 10000 GBP minor units (£100.00), the journal is:
-
-| Account | Direction | Amount |
-|---|---:|---:|
-| Processor clearing (asset) | Debit | 10000 |
-| Merchant payable (liability) | Credit | 10000 |
-
-The ledger transaction and its two postings commit in the same database transaction as the captured payment state. Reports keep currencies separate and are filtered to the authenticated merchant.
-
-## Architecture
-
-- `app/domain`: payment and ledger domain objects
-- `app/modules/payment_processing`: payment orchestration and public interface
-- `app/modules/providers`: provider protocol and simulated adapter
-- `app/infrastructure`: SQLAlchemy records, repositories and account seeding
-- `app/security`: API key loading, authentication and key generation
-- `app/api`: HTTP transport and merchant-scoped operations reporting
-- `migrations`: versioned database schema
-- `tests`: automated API, authentication and tenant-isolation tests
-
-The HTTP layer calls the Payment Processing interface. The module coordinates the provider and repository. PostgreSQL is an adapter detail rather than something the API layer knows about.
-
-## Security limitations
-
-- This milestone uses configuration-based API key management, not a full merchant administration console.
-- API keys are long-lived bearer credentials; store them securely, use HTTPS outside local development, and rotate or revoke compromised keys promptly.
-- Rate limiting, per-key permissions, audit trails for key administration and automated secret-manager integration are not implemented.
-- The Wix dashboard remains a browser-based demonstration. Do not put a merchant API key in its JavaScript or local storage. A future connected dashboard needs a trusted server-side integration or a proper user-authentication flow.
-- The simulator does not process real payment credentials or move real funds.
-- PayCore is an educational portfolio project, not a production payment processor. Refunds, fees, settlement, partial capture, webhooks, an outbox and automated recovery for uncertain provider outcomes are future work.
-- Do not send real customer or payment details to this project.
-
-Hosting is deliberately outside this v0.5 milestone. The project can be developed and tested locally without deploying any cloud resources.
+- app/domain — payment and ledger domain objects
+- app/modules/payment_processing — payment orchestration and public interface
+- app/modules/providers — provider protocol and simulated adapter
+- app/infrastructure — SQLAlchemy models, repositories and account seeding
+- app/security — API-key loading, authentication and key generation
+- app/api — HTTP routes and merchant-scoped operations reporting
+- migrations — versioned database schema
+- tests — automated API, authentication, isolation and reconciliation tests
+- docs — architecture, lifecycle, schema and reconciliation notes
