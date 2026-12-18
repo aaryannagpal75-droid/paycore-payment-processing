@@ -19,7 +19,7 @@ flowchart LR
     Processing --> Provider["Simulated provider"]
     Processing --> Repository["SQLAlchemy repository"]
     Repository --> Database[("PostgreSQL")]
-    Routes --> Operations["Operations endpoints"]
+    Auth --> Operations["Operations endpoints"]
     Operations --> Repository
     Repository --> Journal["Capture journal"]
     Repository --> Reconcile["Reconciliation report"]
