@@ -47,7 +47,7 @@ def test_health_endpoint(client):
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "healthy"
-    assert response.json()["version"] == "0.5.0"
+    assert response.json()["version"] == "0.6.0"
     assert response.json()["database"] == "connected"
 
 
