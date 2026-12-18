@@ -46,7 +46,7 @@ flowchart LR
     Core --> Provider["Simulated provider"]
     Core --> Repo["SQLAlchemy repository"]
     Repo --> DB[("PostgreSQL")]
-    API --> Ops["Merchant-scoped operations"]
+    Auth --> Ops["Merchant-scoped operations"]
     Ops --> Repo
     Repo --> Ledger["Double-entry capture journals"]
     Repo --> Recon["Payment-to-ledger reconciliation"]
@@ -72,7 +72,18 @@ python -m app.security.generate_api_key merchant-demo
 
 On Windows PowerShell, use Copy-Item .env.example .env instead of cp.
 
-The key-generation command displays a plaintext API key and a configuration entry containing its SHA-256 hash. Keep the plaintext key private. Put the generated hash entry in the PAYCORE_API_KEYS JSON array in your local .env file. Do not commit .env or paste a key into source code.
+The key-generation command displays a plaintext API key and a configuration entry containing its SHA-256 hash. Keep the plaintext key private. The configuration entry has this shape (use the actual hash printed by the command):
+
+~~~json
+[
+  {
+    "merchant_id": "merchant-demo",
+    "key_hash": "replace_with_the_generated_64_character_sha256_hash"
+  }
+]
+~~~
+
+Put that entry in the PAYCORE_API_KEYS JSON array in your local .env file. Do not commit .env or paste a key into source code. To rotate a key, generate a replacement, add its hash, update your trusted caller, verify the new key, then remove the old hash. To revoke a key, remove its hash from configuration and restart the API.
 
 ### 2. Start the API and database
 
