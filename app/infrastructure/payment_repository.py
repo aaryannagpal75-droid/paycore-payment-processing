@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import selectinload
@@ -248,6 +248,229 @@ class SqlPaymentRepository:
                 )
             ).all()
             return [_to_ledger_domain(record) for record in records], int(total or 0)
+
+    async def get_reconciliation_report(self, *, merchant_id: str) -> dict[str, Any]:
+        """Compare captured payments with their merchant-scoped capture journals."""
+        async with self._sessions() as session:
+            payment_rows = (
+                await session.execute(
+                    select(
+                        PaymentRecord.id,
+                        PaymentRecord.status,
+                        PaymentRecord.currency,
+                        PaymentRecord.captured_amount_minor,
+                    ).where(PaymentRecord.merchant_id == merchant_id)
+                )
+            ).all()
+
+            debit_postings = func.coalesce(
+                func.sum(
+                    case(
+                        (LedgerPostingRecord.direction == "debit", LedgerPostingRecord.amount_minor),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("posting_debit_total_minor")
+            credit_postings = func.coalesce(
+                func.sum(
+                    case(
+                        (LedgerPostingRecord.direction == "credit", LedgerPostingRecord.amount_minor),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("posting_credit_total_minor")
+
+            ledger_rows = (
+                await session.execute(
+                    select(
+                        LedgerTransactionRecord.reference_id,
+                        LedgerTransactionRecord.currency,
+                        LedgerTransactionRecord.debit_total_minor,
+                        LedgerTransactionRecord.credit_total_minor,
+                        debit_postings,
+                        credit_postings,
+                        func.count(LedgerPostingRecord.id).label("posting_count"),
+                    )
+                    .join(
+                        PaymentRecord,
+                        PaymentRecord.id == LedgerTransactionRecord.reference_id,
+                    )
+                    .outerjoin(
+                        LedgerPostingRecord,
+                        LedgerPostingRecord.transaction_id == LedgerTransactionRecord.id,
+                    )
+                    .where(
+                        LedgerTransactionRecord.reference_type == "payment_capture",
+                        PaymentRecord.merchant_id == merchant_id,
+                    )
+                    .group_by(
+                        LedgerTransactionRecord.reference_id,
+                        LedgerTransactionRecord.currency,
+                        LedgerTransactionRecord.debit_total_minor,
+                        LedgerTransactionRecord.credit_total_minor,
+                    )
+                )
+            ).all()
+
+        payments_by_id = {
+            row.id: row for row in payment_rows
+        }
+        ledger_by_payment: dict[UUID, list[Any]] = {}
+        currency_totals: dict[str, dict[str, int]] = {}
+
+        def totals_for(currency: str) -> dict[str, int]:
+            return currency_totals.setdefault(
+                currency,
+                {
+                    "captured_payment_total_minor": 0,
+                    "ledger_debit_total_minor": 0,
+                    "ledger_credit_total_minor": 0,
+                },
+            )
+
+        exceptions: list[dict[str, Any]] = []
+        for row in ledger_rows:
+            ledger_by_payment.setdefault(row.reference_id, []).append(row)
+            totals = totals_for(row.currency)
+            totals["ledger_debit_total_minor"] += int(row.posting_debit_total_minor or 0)
+            totals["ledger_credit_total_minor"] += int(row.posting_credit_total_minor or 0)
+
+        captured_payment_count = 0
+        matched_payment_count = 0
+
+        for payment in payment_rows:
+            if payment.status != PaymentStatus.CAPTURED.value:
+                continue
+
+            captured_payment_count += 1
+            expected_amount = payment.captured_amount_minor
+            totals = totals_for(payment.currency)
+            if expected_amount is not None:
+                totals["captured_payment_total_minor"] += int(expected_amount)
+
+            matching = ledger_by_payment.get(payment.id, [])
+            if not matching:
+                exceptions.append(
+                    {
+                        "exception_type": "missing_ledger_transaction",
+                        "payment_id": str(payment.id),
+                        "currency": payment.currency,
+                        "expected_amount_minor": expected_amount,
+                        "message": "Captured payment has no corresponding ledger transaction.",
+                    }
+                )
+                continue
+
+            if len(matching) != 1:
+                exceptions.append(
+                    {
+                        "exception_type": "duplicate_ledger_transactions",
+                        "payment_id": str(payment.id),
+                        "currency": payment.currency,
+                        "expected_amount_minor": expected_amount,
+                        "message": "Captured payment has more than one capture ledger transaction.",
+                    }
+                )
+                continue
+
+            ledger = matching[0]
+            problems: list[str] = []
+            if expected_amount is None or expected_amount <= 0:
+                problems.append("captured_amount_missing_or_invalid")
+            if ledger.currency != payment.currency:
+                problems.append("currency_mismatch")
+            if expected_amount is not None and (
+                ledger.debit_total_minor != expected_amount
+                or ledger.credit_total_minor != expected_amount
+            ):
+                problems.append("journal_header_amount_mismatch")
+            if expected_amount is not None and (
+                ledger.posting_debit_total_minor != expected_amount
+                or ledger.posting_credit_total_minor != expected_amount
+            ):
+                problems.append("journal_posting_amount_mismatch")
+            if ledger.debit_total_minor != ledger.credit_total_minor:
+                problems.append("journal_header_unbalanced")
+            if ledger.posting_debit_total_minor != ledger.posting_credit_total_minor:
+                problems.append("journal_postings_unbalanced")
+            if ledger.posting_count != 2:
+                problems.append("unexpected_posting_count")
+
+            if problems:
+                exceptions.append(
+                    {
+                        "exception_type": "ledger_mismatch",
+                        "payment_id": str(payment.id),
+                        "currency": payment.currency,
+                        "expected_amount_minor": expected_amount,
+                        "ledger_currency": ledger.currency,
+                        "ledger_debit_total_minor": int(ledger.debit_total_minor),
+                        "ledger_credit_total_minor": int(ledger.credit_total_minor),
+                        "posting_debit_total_minor": int(ledger.posting_debit_total_minor or 0),
+                        "posting_credit_total_minor": int(ledger.posting_credit_total_minor or 0),
+                        "posting_count": int(ledger.posting_count),
+                        "reasons": problems,
+                        "message": "Captured payment and ledger journal do not agree.",
+                    }
+                )
+            else:
+                matched_payment_count += 1
+
+        for payment_id, ledgers in ledger_by_payment.items():
+            payment = payments_by_id.get(payment_id)
+            if payment is not None and payment.status == PaymentStatus.CAPTURED.value:
+                continue
+            for ledger in ledgers:
+                exceptions.append(
+                    {
+                        "exception_type": "unexpected_ledger_transaction",
+                        "payment_id": str(payment_id),
+                        "currency": ledger.currency,
+                        "ledger_debit_total_minor": int(ledger.debit_total_minor),
+                        "ledger_credit_total_minor": int(ledger.credit_total_minor),
+                        "message": "A capture ledger transaction is linked to a payment that is not captured.",
+                    }
+                )
+
+        currency_reports = []
+        for currency, totals in sorted(currency_totals.items()):
+            debit_variance = (
+                totals["captured_payment_total_minor"]
+                - totals["ledger_debit_total_minor"]
+            )
+            credit_variance = (
+                totals["captured_payment_total_minor"]
+                - totals["ledger_credit_total_minor"]
+            )
+            is_balanced = (
+                totals["ledger_debit_total_minor"]
+                == totals["ledger_credit_total_minor"]
+            )
+            currency_reports.append(
+                {
+                    "currency": currency,
+                    **totals,
+                    "debit_variance_minor": debit_variance,
+                    "credit_variance_minor": credit_variance,
+                    "is_balanced": is_balanced,
+                    "is_reconciled": is_balanced and debit_variance == 0 and credit_variance == 0,
+                }
+            )
+
+        is_reconciled = not exceptions and all(
+            item["is_reconciled"] for item in currency_reports
+        )
+        return {
+            "is_reconciled": is_reconciled,
+            "captured_payment_count": captured_payment_count,
+            "ledger_transaction_count": len(ledger_rows),
+            "matched_payment_count": matched_payment_count,
+            "exception_count": len(exceptions),
+            "currency_totals": currency_reports,
+            "exceptions": exceptions,
+        }
 
     async def get_ledger_summary(self, *, merchant_id: str) -> list[dict[str, Any]]:
         async with self._sessions() as session:
