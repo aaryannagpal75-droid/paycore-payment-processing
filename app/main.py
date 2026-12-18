@@ -49,7 +49,7 @@ def create_app(
     app = FastAPI(
         title="PayCore",
         description="Simulated, provider-independent payment processing.",
-        version="0.5.0",
+        version="0.6.0",
         lifespan=lifespan,
     )
     app.state.api_key_registry = (
@@ -86,7 +86,7 @@ def create_app(
         return {
             "status": "healthy",
             "application": "PayCore",
-            "version": "0.5.0",
+            "version": "0.6.0",
             "database": "connected",
         }
 
