@@ -57,6 +57,9 @@ class PaymentRepository(Protocol):
     async def get_ledger_summary(self, *, merchant_id: str) -> list[dict[str, Any]]:
         ...
 
+    async def get_reconciliation_report(self, *, merchant_id: str) -> dict[str, Any]:
+        ...
+
     async def check_database(self) -> bool:
         ...
 
@@ -180,6 +183,9 @@ class PaymentOrchestrator:
 
     async def get_ledger_summary(self, *, merchant_id: str) -> list[dict[str, Any]]:
         return await self._repository.get_ledger_summary(merchant_id=merchant_id)
+
+    async def get_reconciliation_report(self, *, merchant_id: str) -> dict[str, Any]:
+        return await self._repository.get_reconciliation_report(merchant_id=merchant_id)
 
     async def check_database(self) -> bool:
         return await self._repository.check_database()
