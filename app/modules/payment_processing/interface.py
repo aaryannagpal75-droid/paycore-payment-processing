@@ -48,6 +48,9 @@ class PaymentProcessing(Protocol):
     async def get_ledger_summary(self, *, merchant_id: str) -> list[dict[str, Any]]:
         ...
 
+    async def get_reconciliation_report(self, *, merchant_id: str) -> dict[str, Any]:
+        ...
+
     async def check_database(self) -> bool:
         ...
 
