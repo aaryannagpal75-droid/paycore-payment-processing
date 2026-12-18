@@ -8,6 +8,7 @@ from fastapi import FastAPI
 
 from app.api.routes.payments import build_payments_router
 from app.api.routes.operations import build_operations_router
+from app.api.routes.demo import build_demo_router
 from app.infrastructure.database import Base, build_database
 from app.infrastructure import models  # noqa: F401 - register SQLAlchemy models
 from app.infrastructure.ledger_seed import seed_ledger_accounts
@@ -70,6 +71,7 @@ def create_app(
     app.state.payment_processing = payment_processing
     app.include_router(build_payments_router(payment_processing))
     app.include_router(build_operations_router(payment_processing))
+    app.include_router(build_demo_router(payment_processing))
 
     @app.get("/health", tags=["health"])
     async def health():
@@ -91,6 +93,3 @@ def create_app(
         }
 
     return app
-
-
-app = create_app()
