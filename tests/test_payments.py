@@ -387,6 +387,85 @@ def test_events_and_ledger_reports_are_merchant_scoped(client):
     assert demo_summary["currency_totals"][0]["credit_total_minor"] == 1300
     assert other_summary["currency_totals"][0]["credit_total_minor"] == 8700
 
+
+
+def test_reconciliation_report_matches_captured_payments_to_ledger(client):
+    captured = create_authorized_payment(
+        client, key="reconcile-captured-1", amount=12500
+    )
+    pending = create_authorized_payment(
+        client, key="reconcile-authorized-1", amount=3200
+    )
+    assert client.post(f"/payments/{captured['payment_id']}/capture").status_code == 200
+
+    response = client.get("/reconciliation/report")
+
+    assert response.status_code == 200
+    report = response.json()
+    assert report["is_reconciled"] is True
+    assert report["captured_payment_count"] == 1
+    assert report["ledger_transaction_count"] == 1
+    assert report["matched_payment_count"] == 1
+    assert report["exception_count"] == 0
+    assert report["exceptions"] == []
+    assert report["currency_totals"] == [
+        {
+            "currency": "GBP",
+            "captured_payment_total_minor": 12500,
+            "ledger_debit_total_minor": 12500,
+            "ledger_credit_total_minor": 12500,
+            "debit_variance_minor": 0,
+            "credit_variance_minor": 0,
+            "is_balanced": True,
+            "is_reconciled": True,
+        }
+    ]
+    assert pending["status"] == "authorized"
+
+
+def test_reconciliation_report_is_merchant_scoped(client):
+    demo = create_authorized_payment(
+        client, key="reconcile-merchant-demo-1", amount=1300
+    )
+    other_response = client.post(
+        "/payments",
+        headers=OTHER_HEADERS,
+        json={
+            "amount_minor": 8700,
+            "currency": "GBP",
+            "payment_method": "simulated_card",
+            "idempotency_key": "reconcile-merchant-other-1",
+        },
+    )
+    assert other_response.status_code == 201
+    other = other_response.json()
+
+    assert client.post(f"/payments/{demo['payment_id']}/capture").status_code == 200
+    assert client.post(
+        f"/payments/{other['payment_id']}/capture",
+        headers=OTHER_HEADERS,
+    ).status_code == 200
+
+    demo_report = client.get("/reconciliation/report").json()
+    other_report = client.get(
+        "/reconciliation/report", headers=OTHER_HEADERS
+    ).json()
+
+    assert demo_report["is_reconciled"] is True
+    assert other_report["is_reconciled"] is True
+    assert demo_report["captured_payment_count"] == 1
+    assert other_report["captured_payment_count"] == 1
+    assert demo_report["currency_totals"][0]["captured_payment_total_minor"] == 1300
+    assert other_report["currency_totals"][0]["captured_payment_total_minor"] == 8700
+
+
+def test_reconciliation_report_requires_merchant_authentication(client):
+    response = client.get(
+        "/reconciliation/report",
+        headers={"Authorization": ""},
+    )
+    assert response.status_code == 401
+
 def test_api_key_registry_loads_only_hashes():
     key_hash = hashlib.sha256(DEMO_API_KEY.encode()).hexdigest()
     registry = load_api_key_registry(
